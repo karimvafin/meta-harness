@@ -141,6 +141,13 @@ class ProviderLLM:
         api_key: str | None = None,
         api_base: str | None = None,
     ):
+        if model.startswith("vultr/"):
+            api_key = api_key or os.environ.get("VULTR_INFERENCE_API_KEY")
+            if not api_key:
+                raise ValueError("Set VULTR_INFERENCE_API_KEY to use Vultr Inference.")
+            model = f"openai/{model.removeprefix('vultr/')}"
+            api_base = "https://api.vultrinference.com/v1"
+
         self.model = model
         self.api_key = api_key
         self.api_base = api_base

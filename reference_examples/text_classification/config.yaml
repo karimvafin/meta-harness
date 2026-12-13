@@ -20,7 +20,9 @@ inner_loop:
 
 # Models to test
 models:
-  - model: openrouter/openai/gpt-oss-120b
+  # - model: openrouter/openai/gpt-oss-120b
+  # For Vultr Inference, replace the entry above and export VULTR_INFERENCE_API_KEY:
+  - model: "vultr/qwen3.8-flash-next:free"
   # To use a custom OpenAI-compatible endpoint instead, switch to e.g.:
   # - model: gpt-oss-120b
   #   api_base: https://your-api-host/v1

@@ -159,7 +159,7 @@ def propose_codex(task_prompt, iteration, timeout=2400):
         log_dir=str(LOGS_DIR / "codex_sessions"),
         name=f"iter{iteration}",
         timeout_seconds=timeout,
-        name="gpt-6.2-sol",
+        model="gpt-6.2-sol",
         effort="high",
     )
     if result.exit_code != 0:
