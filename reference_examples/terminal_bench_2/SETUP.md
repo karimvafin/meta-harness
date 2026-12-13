@@ -10,6 +10,7 @@ HARBOR_ENVIRONMENT=modal uv run bash scripts/run_eval.sh \
 
 ## Requirements
 
+- Codex CLI on `PATH` for the proposer. Authenticate with `codex login` or set `CODEX_API_KEY`.
 - `ANTHROPIC_API_KEY` for the default solver model.
 - One sandbox backend: `RUNLOOP_API_KEY` for Runloop, or Modal authentication.
 - Enough sandbox quota for the concurrency you plan to use.

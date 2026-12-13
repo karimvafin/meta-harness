@@ -1,9 +1,4 @@
-"""
-Minimal wrapper around `claude -p` for programmatic usage with logging.
-Calls Claude Code CLI via subprocess, parses stream-json output,
-tracks tool calls / file reads / token usage, and logs everything to disk.
-Works independently of your local Claude Code setup (skills/plugins not inherited)
-"""
+"""Run `codex exec --json` and log its response, tool calls, and token usage."""
 
 import json
 import os
@@ -16,33 +11,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_LOG_DIR = os.environ.get("CLAUDE_WRAPPER_LOG_DIR", "experience")
-_EMPTY_PLUGIN_DIR = Path(__file__).parent / ".empty_plugins"
-
-# Common tool sets
-TOOLS_READ = ["Read", "Glob", "Grep"]
-TOOLS_BASH = ["Read", "Glob", "Grep", "Edit", "Write", "Bash"]
-TOOLS_ALL = TOOLS_BASH + ["Agent", "WebSearch", "WebFetch"]
+DEFAULT_LOG_DIR = os.environ.get(
+    "CODEX_WRAPPER_LOG_DIR", os.environ.get("CLAUDE_WRAPPER_LOG_DIR", "experience")
+)
 
 
 def _slugify(text, max_words=4):
     """Create a short slug from text for directory names."""
     words = re.sub(r"[^a-z0-9\s]", "", text.lower()).split()
     return "-".join(words[:max_words]) or "run"
-
-
-def _clean_read_output(output):
-    """Strip line number prefixes (e.g. '     1→') from Read tool output."""
-    lines = []
-    for line in output.split("\n"):
-        m = re.match(r"\s*\d+\u2192(.*)", line)
-        lines.append(m.group(1) if m else line)
-    return "\n".join(lines)
-
-
-def _count_read_lines(output):
-    """Count numbered lines in Read tool output."""
-    return sum(1 for line in output.split("\n") if re.match(r"\s*\d+\u2192", line))
 
 
 @dataclass
@@ -53,25 +30,34 @@ class ToolCall:
     output: str = ""
     is_error: bool = False
 
+    def summary(self):
+        if self.name == "file_change":
+            return ", ".join(change["path"] for change in self.input["changes"])
+        return (
+            self.input.get("command")
+            or self.input.get("tool")
+            or self.input.get("query", "")
+        )
+
 
 @dataclass
 class SessionResult:
     prompt: str
     text: str
     tool_calls: list
-    files_read: dict  # {path: {"reads": N, "lines": M}}
-    files_written: dict  # {path: {"lines_written": M}}
+    files_read: dict  # Reserved for structured file-read events.
+    files_written: dict  # Explicit patches by path. Shell writes are logged as commands.
     token_usage: dict
     duration_seconds: float
-    model: str
+    model: str | None
     session_id: str
     exit_code: int
-    cost_usd: float
+    cost_usd: float | None
     raw_events: list
     command: list = None
     cwd: str = None
     stderr: str = ""
-    skill: dict = None
+    skill: list | None = None
     name: str = None
     log_dir: str = None
 
@@ -82,211 +68,155 @@ class SessionResult:
             print(f"  {(self.stderr or 'No stderr.')[:300]}")
             return
         for tc in self.tool_calls:
-            inp = tc.input
-            arg = inp.get("file_path") or inp.get("pattern") or ""
-            if not arg and "command" in inp:
-                arg = inp["command"][:120]
-            if not arg and "description" in inp:
-                arg = inp["description"][:120]
-            if not arg and "prompt" in inp:
-                arg = inp["prompt"][:120]
             err = " ERR" if tc.is_error else ""
-            print(f"  tool: {tc.name}({arg}){err}")
+            print(f"  tool: {tc.name}({tc.summary()[:120]}){err}")
         text = self.text.strip().replace("\n", " ")
         if text:
             print(f"  text: {text[:200]}")
-        if self.files_read:
-            items = ", ".join(
-                f"{p}({v['reads']}x, {v['lines']}L)" for p, v in self.files_read.items()
-            )
-            print(f"  read: {items}")
         if self.files_written:
-            items = ", ".join(
-                f"{p}({v['lines_written']}L)" for p, v in self.files_written.items()
-            )
-            print(f"  wrote: {items}")
+            print(f"  changed: {', '.join(self.files_written)}")
+        cost = "cost unavailable" if self.cost_usd is None else f"${self.cost_usd:.4f}"
         print(
             f"  {self.token_usage['input_tokens']}in/"
             f"{self.token_usage['output_tokens']}out  "
-            f"${self.cost_usd:.4f}  {self.duration_seconds:.1f}s"
+            f"{cost}  {self.duration_seconds:.1f}s"
         )
 
 
 def build_command(
-    prompt,
-    model="sonnet",
-    allowed_tools=None,
-    system_prompt=None,
-    tools=None,
-    disallowed_tools=None,
-    disable_skills=True,
-    disable_mcp=True,
-    effort=None,
+    prompt, model=None, system_prompt=None, effort=None, sandbox="workspace-write"
 ):
-    """Build the claude CLI command list."""
+    """Build the non-interactive Codex command."""
     cmd = [
-        "claude",
-        "--dangerously-skip-permissions",
-        "-p",
-        prompt,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--model",
-        model,
-        "--setting-sources",
-        "",
+        "codex",
+        "-a", "never",
+        "exec",
+        "--json",
+        "--sandbox", sandbox,
+        "--ignore-user-config",
+        "--disable", "plugins",
+        "--disable", "apps",
+        "-c", 'web_search="disabled"',
     ]
-
-    effective_tools = tools if tools is not None else allowed_tools
-    if effective_tools:
-        cmd.extend(["--tools", ",".join(effective_tools)])
-
-    if allowed_tools:
-        cmd.append("--allowedTools")
-        cmd.extend(allowed_tools)
-
-    if disallowed_tools:
-        cmd.append("--disallowedTools")
-        cmd.extend(disallowed_tools)
-
-    if disable_skills:
-        cmd.append("--disable-slash-commands")
-
-    if disable_mcp:
-        cmd.append("--strict-mcp-config")
-
-    _EMPTY_PLUGIN_DIR.mkdir(exist_ok=True)
-    cmd.extend(["--plugin-dir", str(_EMPTY_PLUGIN_DIR)])
-
-    if system_prompt:
-        cmd.extend(["--append-system-prompt", system_prompt])
-
+    if model:
+        cmd.extend(["--model", model])
     if effort:
-        cmd.extend(["--effort", effort])
-
-    return cmd
+        cmd.extend(["-c", f"model_reasoning_effort={json.dumps(effort)}"])
+    if system_prompt:
+        instructions = json.dumps(system_prompt, ensure_ascii=False)
+        cmd.extend(["-c", f"developer_instructions={instructions}"])
+    return [*cmd, "--", prompt]
 
 
 def _make_relative(filepath, cwd):
-    """Convert absolute path to relative if it's under cwd."""
-    if not cwd or not filepath:
-        return filepath
+    """Express absolute paths relative to the working directory."""
+    if cwd and os.path.isabs(filepath):
+        try:
+            return os.path.relpath(os.path.realpath(filepath), os.path.realpath(cwd))
+        except ValueError:
+            pass
+    return filepath
+
+
+def _decode_event(line):
     try:
-        return os.path.relpath(filepath, cwd)
-    except ValueError:
-        return filepath
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _track_tool_call(event, tool_calls):
+    """Update the tool item by ID and return whether it was first seen."""
+    if event.get("type") not in ("item.started", "item.updated", "item.completed"):
+        return False
+
+    item = event["item"]
+    name = item["type"]
+    status = item.get("status")
+    is_error = status in ("failed", "declined")
+    output = ""
+
+    if name == "command_execution":
+        arguments = {"command": item["command"], "exit_code": item.get("exit_code")}
+        output = item.get("aggregated_output", "")
+        is_error = is_error or item.get("exit_code") not in (None, 0)
+    elif name == "file_change":
+        arguments = {"changes": item["changes"]}
+    elif name == "collab_tool_call":
+        arguments = {
+            "tool": item["tool"],
+            "prompt": item.get("prompt"),
+            "receiver_thread_ids": item.get("receiver_thread_ids", []),
+        }
+    elif name == "mcp_tool_call":
+        arguments = {
+            "tool": f"{item['server']}.{item['tool']}",
+            "arguments": item.get("arguments"),
+        }
+        payload = item.get("error") if is_error else item.get("result")
+        if payload is not None:
+            output = json.dumps(payload, ensure_ascii=False)
+    elif name == "web_search":
+        arguments = {"query": item["query"]}
+    else:
+        return False
+
+    tool_id = item["id"]
+    is_new = tool_id not in tool_calls
+    tool_calls[tool_id] = ToolCall(name, tool_id, arguments, output, is_error)
+    return is_new
 
 
 def parse_stream_events(stdout, prompt, model, duration, exit_code, cwd=None):
-    """Parse newline-delimited JSON from stream-json output."""
+    """Convert the Codex JSONL stream to a session result."""
     events = []
-    text_parts = []
-    tool_calls = []
-    tool_call_map = {}
+    text = ""
+    tool_calls = {}
+    files_written = {}
     token_usage = {"input_tokens": 0, "output_tokens": 0}
     session_id = ""
-    cost_usd = 0.0
+    error_message = ""
 
-    for line in stdout.strip().split("\n") if stdout.strip() else []:
-        try:
-            event = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
+    for line in stdout.split("\n"):
+        event = _decode_event(line)
+        if event is None:
             continue
 
         events.append(event)
-        etype = event.get("type", "")
+        event_type = event.get("type")
+        _track_tool_call(event, tool_calls)
 
-        if etype == "assistant":
-            msg = event.get("message", {})
-            usage = msg.get("usage", {})
-            token_usage["input_tokens"] += usage.get("input_tokens", 0)
-            token_usage["output_tokens"] += usage.get("output_tokens", 0)
-            for cache_key in (
-                "cache_creation_input_tokens",
-                "cache_read_input_tokens",
-            ):
-                if cache_key in usage:
-                    token_usage[cache_key] = (
-                        token_usage.get(cache_key, 0) + usage[cache_key]
-                    )
-
-            for block in msg.get("content", []):
-                if not isinstance(block, dict):
-                    continue
-                btype = block.get("type")
-
-                if btype == "text":
-                    text_parts.append(block["text"])
-                elif btype == "tool_use":
-                    tc = ToolCall(
-                        name=block["name"],
-                        tool_id=block.get("id", ""),
-                        input=block.get("input", {}),
-                    )
-                    tool_calls.append(tc)
-                    tool_call_map[tc.tool_id] = tc
-
-        elif etype == "user":
-            msg = event.get("message", {})
-            for block in msg.get("content", []):
-                if isinstance(block, dict) and block.get("type") == "tool_result":
-                    tid = block.get("tool_use_id", "")
-                    if tid in tool_call_map:
-                        tool_call_map[tid].output = str(block.get("content", ""))
-                        tool_call_map[tid].is_error = block.get("is_error", False)
-
-        elif etype == "result":
-            session_id = event.get("session_id", "")
-            cost_usd = event.get("total_cost_usd", 0.0)
-            result_usage = event.get("usage", {})
-            if result_usage:
-                token_usage["input_tokens"] = result_usage.get(
-                    "input_tokens", token_usage["input_tokens"]
-                )
-                token_usage["output_tokens"] = result_usage.get(
-                    "output_tokens", token_usage["output_tokens"]
-                )
-
-    # Compute file stats from completed tool calls
-    files_read = {}
-    files_written = {}
-    for tc in tool_calls:
-        if tc.name == "Read" and "file_path" in tc.input:
-            path = _make_relative(tc.input["file_path"], cwd)
-            lines = _count_read_lines(tc.output)
-            if path in files_read:
-                files_read[path]["reads"] += 1
-                files_read[path]["lines"] += lines
-            else:
-                files_read[path] = {"reads": 1, "lines": lines}
-        elif tc.name == "Write" and "file_path" in tc.input:
-            path = _make_relative(tc.input["file_path"], cwd)
-            content = tc.input.get("content", "")
-            lines = content.count("\n") + (1 if content else 0)
-            files_written[path] = {"lines_written": lines}
-        elif tc.name == "Edit" and "file_path" in tc.input:
-            path = _make_relative(tc.input["file_path"], cwd)
-            new_str = tc.input.get("new_string", "")
-            lines = new_str.count("\n") + (1 if new_str else 0)
-            if path in files_written:
-                files_written[path]["lines_written"] += lines
-            else:
-                files_written[path] = {"lines_written": lines}
+        if event_type == "thread.started":
+            session_id = event["thread_id"]
+        elif event_type == "turn.completed":
+            token_usage.update(event["usage"])
+        elif event_type == "turn.failed":
+            exit_code = exit_code or 1
+            error_message = event["error"]["message"]
+        elif event_type == "item.completed":
+            item = event["item"]
+            if item["type"] == "agent_message":
+                text = item["text"]
+            elif item["type"] == "file_change" and item["status"] == "completed":
+                for change in item["changes"]:
+                    path = _make_relative(change["path"], cwd)
+                    files_written[path] = {"kind": change["kind"], "lines_written": None}
 
     return SessionResult(
         prompt=prompt,
-        text="".join(text_parts),
-        tool_calls=tool_calls,
-        files_read=files_read,
+        text=text,
+        tool_calls=list(tool_calls.values()),
+        files_read={},
         files_written=files_written,
         token_usage=token_usage,
         duration_seconds=duration,
         model=model,
         session_id=session_id,
         exit_code=exit_code,
-        cost_usd=cost_usd,
+        cost_usd=None,
         raw_events=events,
+        stderr=error_message,
     )
 
 
@@ -329,7 +259,7 @@ def log_session(result, log_dir):
             events.jsonl   - raw stream events
             artifacts/     - JSON blocks extracted from response
             tools/
-                001_Read.txt   - per-tool-call, human-readable
+                001_command_execution.txt - human-readable tool log
     """
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     slug = result.name or _slugify(result.prompt)
@@ -352,8 +282,7 @@ def log_session(result, log_dir):
         "files_read": result.files_read,
         "files_written": result.files_written,
         "tool_summary": [
-            f"{tc.name}({'ERR ' if tc.is_error else ''}"
-            f"{tc.input.get('file_path') or tc.input.get('pattern') or tc.input.get('command', '')[:120] or tc.input.get('description', '')[:120]})"
+            f"{tc.name}({'ERR ' if tc.is_error else ''}{tc.summary()[:120]})"
             for tc in result.tool_calls
         ],
     }
@@ -385,22 +314,10 @@ def log_session(result, log_dir):
         tools_dir = run_dir / "tools"
         tools_dir.mkdir(exist_ok=True)
         for i, tc in enumerate(result.tool_calls, 1):
-            parts = []
+            header = f"{tc.name} [ERROR]" if tc.is_error else tc.name
+            parts = [header, ""]
 
-            # Header
-            file_path = tc.input.get("file_path", "")
-            if file_path:
-                file_path = _make_relative(file_path, result.cwd)
-            header = f"{tc.name}: {file_path}" if file_path else tc.name
-            if tc.is_error:
-                header += " [ERROR]"
-            parts.append(header)
-            parts.append("")
-
-            # Input fields (skip file_path, already in header)
             for k, v in tc.input.items():
-                if k == "file_path":
-                    continue
                 val = str(v)
                 if "\n" in val or len(val) > 80:
                     parts.append(f"{k}:")
@@ -409,14 +326,8 @@ def log_session(result, log_dir):
                 else:
                     parts.append(f"{k}: {v}")
 
-            # Output (clean Read output of line-number prefixes)
             if tc.output:
-                output = (
-                    _clean_read_output(tc.output) if tc.name == "Read" else tc.output
-                )
-                parts.append("")
-                parts.append("--- output ---")
-                parts.append(output)
+                parts.extend(["", "--- output ---", tc.output])
 
             (tools_dir / f"{i:03d}_{tc.name}.txt").write_text("\n".join(parts))
 
@@ -474,23 +385,10 @@ def load_skills(skills, skill_dir=None):
     return loaded
 
 
-def _default_progress(event, tool_calls):
-    """Default progress callback: print one line per tool call to stderr."""
-    if event.get("type") != "assistant":
-        return
-    for block in event.get("message", {}).get("content", []):
-        if isinstance(block, dict) and block.get("type") == "tool_use":
-            inp = block.get("input", {})
-            arg = inp.get("file_path") or inp.get("pattern") or ""
-            if not arg and "command" in inp:
-                arg = inp["command"][:120]
-            if not arg and "description" in inp:
-                arg = inp["description"][:120]
-            if not arg and "prompt" in inp:
-                arg = inp["prompt"][:120]
-            arg = arg.replace("\n", " ").strip()
-            n = len(tool_calls)
-            print(f"  [{n}] {block['name']}({arg[:120]})", flush=True)
+def _default_progress(tool_call, index):
+    """Print one line when a tool item is first seen."""
+    arg = tool_call.summary().replace("\n", " ").strip()
+    print(f"  [{index}] {tool_call.name}({arg[:120]})", flush=True)
 
 
 def _enqueue_lines(pipe, q, stream_name):
@@ -500,14 +398,12 @@ def _enqueue_lines(pipe, q, stream_name):
             q.put((stream_name, line))
     finally:
         pipe.close()
+        q.put((stream_name, None))
 
 
 def run(
     prompt,
-    model="sonnet",
-    allowed_tools=None,
-    tools=None,
-    disallowed_tools=None,
+    model=None,
     cwd=None,
     log_dir=None,
     name=None,
@@ -516,26 +412,20 @@ def run(
     skills=None,
     skill_dir=None,
     timeout_seconds=None,
-    disable_skills=True,
-    disable_mcp=True,
     progress=True,
     effort=None,
+    sandbox="workspace-write",
 ):
-    """Run `claude -p` and return parsed SessionResult. Logs to log_dir.
+    """Run Codex and return a SessionResult with logs under log_dir.
 
-    Uses your Claude Pro/Max subscription (not API key).
+    Codex uses saved CLI authentication or an explicit CODEX_API_KEY.
 
     Args:
         progress: Show live progress. True = default printer, callable = custom
-                  callback(event, tool_calls_so_far), False/None = silent.
+                  callback(event, list_of_ToolCall_objects), False/None = silent.
     """
     if log_dir is None:
         log_dir = DEFAULT_LOG_DIR
-    if allowed_tools is None:
-        allowed_tools = list(TOOLS_BASH)
-    if disallowed_tools is None:
-        disallowed_tools = []
-
     # Load skills
     all_skills = []
     if skill_path:
@@ -547,7 +437,7 @@ def run(
     if skills:
         all_skills.extend(load_skills(skills, skill_dir))
 
-    # Inject skill content into system prompt
+    # Pass the explicitly selected skills as developer instructions.
     skill_info = all_skills if all_skills else None
     if all_skills:
         skill_text = "\n\n".join(
@@ -558,41 +448,30 @@ def run(
 
     cmd = build_command(
         prompt,
-        model,
-        allowed_tools,
-        system_prompt,
-        tools=tools,
-        disallowed_tools=disallowed_tools,
-        disable_skills=disable_skills,
-        disable_mcp=disable_mcp,
+        model=model,
+        system_prompt=system_prompt,
         effort=effort,
+        sandbox=sandbox,
     )
 
     effective_cwd = cwd or os.getcwd()
 
     env = os.environ.copy()
+    env.pop("ANTHROPIC_API_KEY", None)
 
-    # Resolve progress callback
-    if progress is True:
-        on_event = _default_progress
-    elif callable(progress):
-        on_event = progress
-    else:
-        on_event = None
-
-    start = time.time()
+    start = time.monotonic()
     stdout_lines = []
     stderr_lines = []
     exit_code = 0
-    # Track tool calls during streaming for progress callback
-    _live_tool_calls = []
+    live_tool_calls = {}
     try:
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=cwd,
             env=env,
         )
@@ -611,8 +490,9 @@ def run(
         stdout_thread.start()
         stderr_thread.start()
 
-        while True:
-            if deadline and time.time() > deadline:
+        open_streams = 2
+        while open_streams or proc.poll() is None:
+            if deadline and time.monotonic() > deadline:
                 proc.kill()
                 stderr_lines.append(
                     f"\nProcess timed out after {timeout_seconds} seconds."
@@ -623,26 +503,23 @@ def run(
             try:
                 stream_name, line = q.get(timeout=0.1)
             except queue.Empty:
-                if proc.poll() is not None:
-                    break
+                continue
+            if line is None:
+                open_streams -= 1
                 continue
 
             if stream_name == "stdout":
                 stdout_lines.append(line)
-                if on_event:
-                    try:
-                        event = json.loads(line)
-                        # Track tool calls for progress counter
-                        if event.get("type") == "assistant":
-                            for block in event.get("message", {}).get("content", []):
-                                if (
-                                    isinstance(block, dict)
-                                    and block.get("type") == "tool_use"
-                                ):
-                                    _live_tool_calls.append(block)
-                        on_event(event, _live_tool_calls)
-                    except (json.JSONDecodeError, ValueError):
-                        pass
+                if progress is True or callable(progress):
+                    event = _decode_event(line)
+                    if event is None:
+                        continue
+                    is_new = _track_tool_call(event, live_tool_calls)
+                    if progress is True and is_new:
+                        tool_call = live_tool_calls[event["item"]["id"]]
+                        _default_progress(tool_call, len(live_tool_calls))
+                    elif callable(progress):
+                        progress(event, list(live_tool_calls.values()))
             else:
                 stderr_lines.append(line)
 
@@ -652,7 +529,7 @@ def run(
     except FileNotFoundError as e:
         stderr_lines = [str(e)]
         exit_code = 127
-    duration = time.time() - start
+    duration = time.monotonic() - start
 
     stdout = "".join(stdout_lines)
     stderr = "".join(stderr_lines)
@@ -661,7 +538,7 @@ def run(
     )
     result.command = cmd
     result.cwd = effective_cwd
-    result.stderr = stderr
+    result.stderr = "\n".join(part for part in (result.stderr, stderr) if part)
     result.skill = skill_info
     result.name = name
     log_session(result, log_dir)
@@ -669,47 +546,25 @@ def run(
 
 
 if __name__ == "__main__":
-    import hashlib as _hashlib
+    import tempfile
 
-    LOG_DIR = "experience"
-
-    print("=== Test 1: Summarize this repo ===")
+    print("=== Test 1: Summarize this example ===")
     run(
-        "Read through all important files in this directory and give a summary. Only return the summary, no other text.",
-        allowed_tools=TOOLS_READ,
-        name="summarize-repo",
-        log_dir=LOG_DIR,
+        "Read the key files in this directory and summarize the terminal benchmark example.",
+        sandbox="read-only",
+        cwd=Path(__file__).resolve().parent,
+        name="summarize-example",
     ).show()
     print()
 
     print("=== Test 2: Write 5 files ===")
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    h = _hashlib.md5(ts.encode()).hexdigest()[:8]
-    work_dir = f"/tmp/{ts}_{h}"
-    os.makedirs(work_dir, exist_ok=True)
+    work_dir = tempfile.mkdtemp(prefix="meta-harness-test-")
+    subprocess.run(["git", "init", "-q", work_dir], check=True)
     run(
-        "Create 5 Python files named 001.py through 005.py in /tmp/meta-harness-test. "
-        "If the directory already exists, delete it and create a new one. "
-        "Each should contain a single python function named task_N (where N is the file number) "
-        "that returns N in a creative way. Nothing else.",
-        allowed_tools=TOOLS_BASH,
+        "Create 5 Python files named 001.py through 005.py in the working directory. "
+        "Each should contain one function named task_N that returns its file number N.",
         cwd=work_dir,
         name="write-5-files",
-        log_dir=LOG_DIR,
     ).show()
-    print(f"  dir: {work_dir}")
-    print()
-
-    print("=== Test 3: Web search ===")
-    r = run(
-        "Search the web for the 'Meta-Harness' paper and give a summary of the core idea. Brainstorm a list of 3 new _very specific_ applications of Meta-Harness, and tell me which you think is the most well-scoped and interesting. For that idea, point me to a small set of the best resources online for getting started",
-        allowed_tools=TOOLS_ALL,
-        name="websearch-test",
-        log_dir=LOG_DIR,
-    )
-    r.show()
-    print()
-    print(r.text)
-    print()
-
-    print(f"Logs: {LOG_DIR}/")
+    print(f"Files in {work_dir}")
+    print(f"Logs in {DEFAULT_LOG_DIR}")

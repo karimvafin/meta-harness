@@ -1,7 +1,7 @@
 """Autonomous evolution loop for memory systems.
 
 Validation-only during evolution. Test evaluation requires explicit finalization.
-Uses claude_wrapper + meta-harness skill to propose new memory systems.
+Uses Codex and the meta-harness skill to propose new memory systems.
 
     uv run python meta_harness.py --iterations 20 --fresh
     uv run python meta_harness.py --iterations 10 --run-name my-run
@@ -10,7 +10,6 @@ Uses claude_wrapper + meta-harness skill to propose new memory systems.
 
 import argparse
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -35,16 +34,6 @@ FRONTIER_VAL = LOGS_DIR / "frontier_val.json"
 EVOLUTION_SUMMARY = LOGS_DIR / "evolution_summary.jsonl"
 RESULTS_DIR = LOGS_DIR / "results"
 FINALIZED = LOGS_DIR / "finalized.json"
-
-PROPOSER_ALLOWED_TOOLS = [
-    "Read",
-    "Glob",
-    "Grep",
-    "Agent",
-    "Write",
-    "Edit",
-    "Bash",
-]
 
 _interrupted = False
 
@@ -134,7 +123,7 @@ def run_benchmark(args):
 
 
 def render_task_prompt(iteration, num_datasets):
-    """Build the prompt for the proposer Claude session."""
+    """Build the prompt for the Codex proposer session."""
     return (
         f"Run iteration {iteration} of the evolution loop. There are {num_datasets} datasets.\n\n"
         f"## Run directories\n"
@@ -161,25 +150,16 @@ def count_iterations_from_summary():
     return max_iter
 
 
-def propose_claude(task_prompt, iteration, timeout=2400):
-    """Returns True if candidates were produced (pending_eval.json exists)."""
-    os.environ.pop("CLAUDECODE", None)
-    # Strip API key so claude CLI uses subscription auth (avoids rate limits)
-    saved_key = os.environ.pop("ANTHROPIC_API_KEY", None)
+def propose_codex(task_prompt, iteration, timeout=2400):
+    """Use Codex to generate candidates and write pending_eval.json."""
     result = claude_wrapper.run(
         prompt=task_prompt,
-        model="opus",
-        allowed_tools=PROPOSER_ALLOWED_TOOLS,
         skills=[str(EVOLVE_DIR / ".claude/skills/meta-harness")],
         cwd=str(EVOLVE_DIR),
-        log_dir=str(LOGS_DIR / "claude_sessions"),
+        log_dir=str(LOGS_DIR / "codex_sessions"),
         name=f"iter{iteration}",
         timeout_seconds=timeout,
-        effort="max",
     )
-    # Restore API key
-    if saved_key:
-        os.environ["ANTHROPIC_API_KEY"] = saved_key
     if result.exit_code != 0:
         print(f"  {_red('proposer failed')} exit={result.exit_code}")
         if result.stderr:
@@ -470,7 +450,7 @@ def run_evolve(args):
         # Propose
         propose_start = time.time()
         print(f"  {_ts()} {_cyan('proposing')} new candidates...", flush=True)
-        ok = propose_claude(task_prompt, iteration, timeout=args.propose_timeout)
+        ok = propose_codex(task_prompt, iteration, timeout=args.propose_timeout)
         propose_time = time.time() - propose_start
 
         if not ok:

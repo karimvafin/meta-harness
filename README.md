@@ -66,7 +66,7 @@ Use the subdir READMEs for setup details, expected runtime, and additional comma
 Start by pointing your coding assistant to [`ONBOARDING.md`](ONBOARDING.md) and having a conversation with it.
 The conversation should produce a `domain_spec.md` with an implementation and evaluation plan for your domain.
 
-The examples use Claude Code as the proposer agent. To use a different proposer agent, adapt the example `claude_wrapper.py` scripts in [`reference_examples/text_classification/claude_wrapper.py`](reference_examples/text_classification/claude_wrapper.py) or [`reference_examples/terminal_bench_2/claude_wrapper.py`](reference_examples/terminal_bench_2/claude_wrapper.py). The wrapper must log proposer interactions.
+The examples use Codex CLI as the proposer agent. To use a different proposer agent, adapt the wrapper for [text classification](reference_examples/text_classification/claude_wrapper.py) or [Terminal-Bench 2](reference_examples/terminal_bench_2/claude_wrapper.py). The wrapper must log proposer interactions.
 
 ## Release Note
 

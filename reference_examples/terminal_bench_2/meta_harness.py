@@ -101,16 +101,6 @@ DEFAULT_SEARCH_TRIALS = 2
 DEFAULT_CONCURRENCY = 50
 HARBOR_TIMEOUT_SECONDS = int(os.environ.get("HARBOR_TIMEOUT_SECONDS", 8 * 60 * 60))
 
-PROPOSER_ALLOWED_TOOLS = [
-    "Read",
-    "Glob",
-    "Grep",
-    "Agent",
-    "Write",
-    "Edit",
-    "Bash",
-]
-
 _interrupted = False
 
 
@@ -428,25 +418,16 @@ def update_evolution_summary(
             f.write(json.dumps(row) + "\n")
 
 
-def propose_claude(task_prompt, iteration, timeout=2400):
-    """Call Claude Code to propose new agent candidates. Returns True if pending_eval.json exists."""
-    os.environ.pop("CLAUDECODE", None)
-    # Strip API key so claude CLI uses subscription auth, not API (avoids rate limits)
-    saved_key = os.environ.pop("ANTHROPIC_API_KEY", None)
+def propose_codex(task_prompt, iteration, timeout=2400):
+    """Use Codex to generate candidates and write pending_eval.json."""
     result = claude_wrapper.run(
         prompt=task_prompt,
-        model="opus",
-        allowed_tools=PROPOSER_ALLOWED_TOOLS,
         skills=[str(EVOLVE_DIR / ".claude/skills/meta-harness-terminal-bench-2")],
         cwd=str(EVOLVE_DIR),
-        log_dir=str(LOGS_DIR / "claude_sessions"),
+        log_dir=str(LOGS_DIR / "codex_sessions"),
         name=f"iter{iteration}",
         timeout_seconds=timeout,
-        effort="max",
     )
-    # Restore API key for harbor eval runs
-    if saved_key:
-        os.environ["ANTHROPIC_API_KEY"] = saved_key
     if result.exit_code != 0:
         print(f"  {_red('proposer failed')} exit={result.exit_code}")
         if result.stderr:
@@ -694,7 +675,7 @@ def run_evolve(args):
         propose_start = time.time()
         task_prompt = render_task_prompt(iteration, args.trials)
         print(f"  {_ts()} {_cyan('proposing')} new candidates...", flush=True)
-        ok = propose_claude(task_prompt, iteration, timeout=args.propose_timeout)
+        ok = propose_codex(task_prompt, iteration, timeout=args.propose_timeout)
         propose_time = time.time() - propose_start
 
         if not ok:

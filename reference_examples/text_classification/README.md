@@ -11,6 +11,8 @@ cd reference_examples/text_classification
 uv sync
 ```
 
+To run the Codex proposer, install the Codex CLI on your `PATH` and authenticate with `codex login` or set `CODEX_API_KEY`. Proposer logs go under `codex_sessions/` in the run's log directory.
+
 Run one search iteration:
 
 ```bash
