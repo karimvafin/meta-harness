@@ -16,6 +16,7 @@ inner_loop:
   temperature: 0.0   # LLM temperature (null = model default)
   eval_interval: 0   # 0 = no intermediate evals
   batch_size: 1
+  max_workers: 4
   seed: 42
 
 # Models to test
@@ -30,7 +31,7 @@ models:
 # Benchmark sweep settings
 benchmark:
   seeds: [42]              # multi-seed: [42, 123, 456]
-  concurrency: 16
+  concurrency: 1
 
 # Datasets to test
 datasets:

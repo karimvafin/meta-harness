@@ -6,14 +6,18 @@ Thin wrapper around litellm.completion with GPT-OSS harmony parsing.
 import hashlib
 import json
 import logging
+import math
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
+from filelock import FileLock, Timeout as FileLockTimeout
 from litellm import completion as litellm_completion
-from litellm import completion_cost, token_counter
+from litellm import RateLimitError, completion_cost, token_counter
 from openai_harmony import HarmonyEncodingName, Role, load_harmony_encoding
 from tenacity import (
     retry,
@@ -34,6 +38,7 @@ CACHE_DIR = Path(
     )
 )
 CACHE_VERSION = 1
+VULTR_FREE_MODEL = "vultr/qwen3.8-flash-next:free"
 KNOWN_PROVIDER_PREFIXES = (
     "anthropic/",
     "azure/",
@@ -131,6 +136,72 @@ class LLMCallable(Protocol):
     def __call__(self, prompt: str) -> str: ...
 
 
+class VultrRequestLimiter:
+    """Share the free model's request limits across local evaluation processes."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.schedule = directory / "next-request"
+
+    def _next_start(self) -> float:
+        try:
+            return float(self.schedule.read_text())
+        except FileNotFoundError:
+            return 0.0
+
+    def _write_next_start(self, timestamp: float) -> None:
+        temporary = self.schedule.with_suffix(".tmp")
+        temporary.write_text(str(timestamp))
+        temporary.replace(self.schedule)
+
+    def _wait_for_start(self) -> None:
+        while True:
+            with FileLock(self.directory / "schedule.lock"):
+                now = time.time()
+                wait = self._next_start() - now
+                if wait <= 0:
+                    self._write_next_start(now + 2.1)
+                    return
+            time.sleep(wait)
+
+    def defer(self, error: RateLimitError) -> None:
+        """Apply Vultr's Retry-After delay to all local workers."""
+        headers = error.response.headers if error.response is not None else {}
+        retry_after = headers.get("Retry-After")
+        if retry_after is None:
+            # LiteLLM's OpenAI adapter may retain the original headers on the wrapped error.
+            headers = getattr(error.__context__, "headers", None) or {}
+            retry_after = headers.get("Retry-After")
+        try:
+            seconds = float(retry_after)
+        except (TypeError, ValueError):
+            return
+        if math.isfinite(seconds) and seconds > 0:
+            with FileLock(self.directory / "schedule.lock"):
+                self._write_next_start(max(self._next_start(), time.time() + seconds))
+
+    def _acquire_slot(self, stack: ExitStack) -> bool:
+        for slot in range(4):
+            try:
+                stack.enter_context(
+                    FileLock(self.directory / f"slot-{slot}.lock", timeout=0)
+                )
+                return True
+            except FileLockTimeout:
+                continue
+        return False
+
+    @contextmanager
+    def request(self):
+        # OS-backed locks also release when a benchmark worker is killed.
+        with ExitStack() as stack:
+            while not self._acquire_slot(stack):
+                time.sleep(0.1)
+            self._wait_for_start()
+            yield
+
+
 class ProviderLLM:
     """Thin shim that provides the old provider interface on top of litellm."""
 
@@ -141,6 +212,7 @@ class ProviderLLM:
         api_key: str | None = None,
         api_base: str | None = None,
     ):
+        use_vultr_limiter = model == VULTR_FREE_MODEL
         if model.startswith("vultr/"):
             api_key = api_key or os.environ.get("VULTR_INFERENCE_API_KEY")
             if not api_key:
@@ -158,6 +230,11 @@ class ProviderLLM:
         self._cache_lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=max_concurrent)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        self._vultr_limiter = (
+            VultrRequestLimiter(CACHE_DIR / "vultr-free-rate-limit")
+            if use_vultr_limiter
+            else None
+        )
 
     def __exit__(self, *exc):
         self._executor.shutdown(wait=True)
@@ -224,7 +301,19 @@ class ProviderLLM:
             call_kwargs["api_key"] = self.api_key
 
         model = self._normalized_model()
-        response = litellm_completion(model=model, messages=messages, **call_kwargs)
+        limiter = self._vultr_limiter
+        if limiter is not None:
+            # Let Tenacity retry through the shared limiter instead of retrying inside the SDK.
+            call_kwargs["max_retries"] = 0
+        with limiter.request() if limiter is not None else nullcontext():
+            try:
+                response = litellm_completion(
+                    model=model, messages=messages, **call_kwargs
+                )
+            except RateLimitError as exc:
+                if limiter is not None:
+                    limiter.defer(exc)
+                raise
         content = _extract_content(response)
 
         usage = getattr(response, "usage", None)

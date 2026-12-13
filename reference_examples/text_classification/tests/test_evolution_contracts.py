@@ -12,14 +12,18 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import meta_harness
+from benchmark import MODELS, get_model_short_name
 from benchmark import run_dir as benchmark_run_dir
 from text_classification.agents.fewshot_memory import FewShotMemory, _seed_for_input
 from text_classification.data.api import _with_context
 
+MODEL = MODELS[0]["model"]
+MODEL_SHORT_NAME = get_model_short_name(MODEL)
+
 
 def _args(**overrides):
     values = {
-        "model": "openrouter/openai/gpt-oss-120b",
+        "model": MODEL,
         "run_name": "test-run",
         "fresh": False,
         "skip_baseline": True,
@@ -100,7 +104,7 @@ class HeldOutIsolationTests(unittest.TestCase):
                             meta_harness.RESULTS_DIR,
                             dataset,
                             system,
-                            "gpt-oss-120b",
+                            MODEL_SHORT_NAME,
                             42,
                         )
                         result_dir.mkdir(parents=True, exist_ok=True)
@@ -166,7 +170,7 @@ class HeldOutIsolationTests(unittest.TestCase):
                             meta_harness.RESULTS_DIR,
                             dataset,
                             system,
-                            "gpt-oss-120b",
+                            MODEL_SHORT_NAME,
                             42,
                         )
                         result_dir.mkdir(parents=True, exist_ok=True)
