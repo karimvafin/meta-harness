@@ -216,5 +216,10 @@ reference_examples/text_classification/data/**/__pycache__/
 reference_examples/text_classification/data/**/*.pyc
 reference_examples/text_classification/logs/**/codex_sessions/
 reference_examples/terminal_bench_2/offline_experience/
+reference_examples/text_classification/agents
+reference_examples/text_classification/logs
+reference_examples/text_classification_paired_traces/logs
+reference_examples/text_classification_paired_traces/agents
+reference_examples/text_classification_paired_traces/night_run.sh
 jobs/
 experimental/harbor_meta_harness/datasets/

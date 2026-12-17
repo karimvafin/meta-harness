@@ -5,7 +5,8 @@ dataset:
   num_test: 100
   overrides:
     # MCE tasks: use full official splits
-    USPTO:                     {num_train: 50, num_val: 30, num_test: 100}
+    # USPTO:                     {num_train: 50, num_val: 30, num_test: 100}
+    USPTO:                     {num_train: 50, num_val: 25, num_test: 50}
     Symptom2Disease:           {num_train: 200, num_val: 50, num_test: 212}
     LawBench:                  {num_train: 200, num_val: 50, num_test: 100}
 
@@ -36,8 +37,8 @@ benchmark:
 # Datasets to test
 datasets:
   - USPTO
-  - Symptom2Disease
-  - LawBench
+  # - Symptom2Disease
+  # - LawBench
 
 # Memory systems to test
 memory_systems:

@@ -1,0 +1,19 @@
+[project]
+name = "text-classification-paired-traces"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "datasets",
+    "filelock",
+    "litellm==1.84.10",
+    "openai-harmony",
+    "pyyaml",
+    "tenacity>=8",
+    "tqdm",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+exclude = ["agents"]
