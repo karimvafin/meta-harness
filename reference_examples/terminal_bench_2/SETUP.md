@@ -1,19 +1,13 @@
 # Terminal-Bench 2 Setup
 
-This directory contains the Terminal-Bench 2 reference experiment from the paper. The scripts default to Harbor's `runloop` environment and also support Modal:
-
-```bash
-uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
-HARBOR_ENVIRONMENT=modal uv run bash scripts/run_eval.sh \
-  agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
-```
+This directory contains the Terminal-Bench 2 reference experiment from the paper.
+For local evaluation on an Ubuntu VPS, use Harbor's `docker` backend.
 
 ## Requirements
 
 - Codex CLI on `PATH` for the proposer. Authenticate with `codex login` or set `CODEX_API_KEY`.
 - `VULTR_INFERENCE_API_KEY` for the default solver model.
-- One sandbox backend: `RUNLOOP_API_KEY` for Runloop, or Modal authentication.
-- Enough sandbox quota for the concurrency you plan to use.
+- For local Docker, a running Docker Engine with the Compose v2 and Buildx plugins, accessible to the experiment account.
 - The `terminal-bench` package installed from this directory's `pyproject.toml`.
 - Python 3.12.
 
@@ -31,9 +25,9 @@ The repo root ships `.env.example`, but the shell wrappers in `scripts/` source 
 - Put the same `.env` file in this directory, or
 - Export the needed variables in your shell before running the scripts.
 
-Runloop requires `RUNLOOP_API_KEY` in addition to the solver credential.
-
-For Modal, run `modal token new` once or set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. Then set `HARBOR_ENVIRONMENT=modal`. Runloop remains the default.
+Set `HARBOR_ENVIRONMENT=docker` in this directory's `.env` or export it in your
+shell. An explicitly exported backend takes precedence. The solver still uses
+its configured inference API.
 
 The default solver is `vultr/qwen3.8-flash-next:free`. Set `HARBOR_MODEL` in this directory's `.env` or export it in your shell. The exported model takes precedence. Both the standalone evaluator and the evolution loop use this setting.
 
@@ -57,7 +51,8 @@ The Opus configuration defaults to 50 concurrent trials. Use a new run name when
 ## Smoke Check
 
 ```bash
-uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
+HARBOR_ENVIRONMENT=docker uv run bash scripts/run_eval.sh \
+  agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
 ```
 
 Modal:
@@ -78,7 +73,7 @@ For new harness ideas, do not start with the default 89x2 search loop.
 Hard-subset example:
 
 ```bash
-uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness hard 1 4
+HARBOR_ENVIRONMENT=docker uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness hard 1 4
 ```
 
 The shell wrappers use `timeout` when available and fall back to `gtimeout` if GNU coreutils is installed on macOS. If neither command is present, the Harbor run still works but has no shell-level wall-clock timeout. `HARBOR_TIMEOUT_SECONDS` controls both the Python and shell layers and defaults to 28800 seconds (8 hours).
@@ -92,7 +87,13 @@ uv run python -m unittest -v tests.test_meta_harness.TimeoutWiringTests
 
 ## Sandbox Backend
 
-`HARBOR_ENVIRONMENT` accepts `runloop` or `modal`; the default is `runloop`. Both are remote sandboxes. Modal does not require local Docker.
+`HARBOR_ENVIRONMENT` accepts `docker`, `modal`, or `runloop`. The runner
+defaults to `runloop` when the variable is unset. Select a backend explicitly
+for new runs.
+
+- `docker` builds or pulls images and runs task containers on the VPS. Start at one concurrent trial and scale based on CPU, RAM, and disk usage.
+- `modal` runs tasks remotely. Run `modal token new` or provide `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`.
+- `runloop` runs tasks remotely and uses `RUNLOOP_API_KEY`. Runloop is [winding down its service](https://docs.runloop.ai/docs/transitions/overview).
 
 ## Version Note
 
@@ -120,7 +121,9 @@ curl -fsSL "https://raw.githubusercontent.com/karimvafin/meta-harness/$sha/scrip
 To verify a rerun, run `bash /root/setup-vps.sh "$sha"` again in the same shell.
 Use the same SHA on a replacement Ubuntu VPS. Setup uses `~/meta-harness` in
 the `meta-harness` account and syncs the Terminal-Bench 2 environment from
-`uv.lock`.
+`uv.lock`. Setup installs Docker Engine, Compose v2, and Buildx as needed and
+adds the experiment account to the `docker` group. This group grants
+[root-equivalent access](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user).
 
 After setup passes, log in as root on the VPS and switch to the experiment
 account:
@@ -132,11 +135,12 @@ codex login --device-auth
 cd ~/meta-harness/reference_examples/terminal_bench_2
 ```
 
-Configure `VULTR_INFERENCE_API_KEY` and `RUNLOOP_API_KEY` separately in this
-directory's `.env` with mode `0600`. Open a tmux session and launch an
-experiment manually:
+Configure `VULTR_INFERENCE_API_KEY` and `HARBOR_ENVIRONMENT=docker` in this
+directory's `.env` with mode `0600`. Open a tmux session and run the one-task
+smoke check before launching an experiment:
 
 ```bash
 tmux new -s meta-harness -c "$PWD"
-uv run --locked python meta_harness.py --iterations 1
+uv run --locked bash scripts/run_eval.sh agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
+uv run --locked python meta_harness.py --iterations 1 --concurrent 1
 ```

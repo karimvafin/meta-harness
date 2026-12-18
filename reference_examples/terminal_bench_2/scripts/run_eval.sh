@@ -14,8 +14,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-# Keep the model selected by the caller when loading local settings.
+# Keep the model and environment selected by the caller.
 REQUESTED_MODEL="${HARBOR_MODEL:-}"
+REQUESTED_ENVIRONMENT="${HARBOR_ENVIRONMENT:-}"
 if [[ -f "$REPO_DIR/.env" ]]; then
     set -a
     # shellcheck source=/dev/null
@@ -25,11 +26,11 @@ fi
 export HARBOR_MODEL="${REQUESTED_MODEL:-${HARBOR_MODEL:-}}"
 
 HARBOR_TIMEOUT_SECONDS="${HARBOR_TIMEOUT_SECONDS:-28800}"
-HARBOR_ENVIRONMENT="${HARBOR_ENVIRONMENT:-runloop}"
+HARBOR_ENVIRONMENT="${REQUESTED_ENVIRONMENT:-${HARBOR_ENVIRONMENT:-runloop}}"
 
 case "$HARBOR_ENVIRONMENT" in
-    runloop|modal) ;;
-    *) echo "Unknown HARBOR_ENVIRONMENT '$HARBOR_ENVIRONMENT'. Use: runloop | modal" >&2; exit 1 ;;
+    docker|runloop|modal) ;;
+    *) echo "Unknown HARBOR_ENVIRONMENT '$HARBOR_ENVIRONMENT'. Use: docker | runloop | modal" >&2; exit 1 ;;
 esac
 
 uv run python "$REPO_DIR/meta_harness.py" --validate-agent "$AGENT_IMPORT_PATH"

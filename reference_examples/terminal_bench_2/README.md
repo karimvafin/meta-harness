@@ -23,11 +23,13 @@ sed -n '1,200p' SETUP.md
 Start with a single-task check:
 
 ```bash
-uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
+HARBOR_ENVIRONMENT=docker uv run bash scripts/run_eval.sh \
+  agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
 ```
 
 `run_eval.sh` first verifies that the exact imported object exists, is a class, and subclasses Harbor's `Terminus2`.
-It defaults to Runloop. Use the same entrypoint with Modal by setting:
+For subsequent commands, set `HARBOR_ENVIRONMENT=docker` in the project `.env`
+or export it in your shell. To use Modal for a single run:
 
 ```bash
 HARBOR_ENVIRONMENT=modal uv run bash scripts/run_eval.sh \

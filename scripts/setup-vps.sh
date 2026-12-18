@@ -29,6 +29,21 @@ for package in ca-certificates curl git tmux xz-utils; do
     status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
     [[ $status == 'install ok installed' ]] || packages+=("$package")
 done
+
+docker_engine=docker.io
+docker_compose=docker-compose-v2
+docker_buildx=docker-buildx
+if [[ $(dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null || true) == 'install ok installed' ]]; then
+    docker_engine=docker-ce
+    docker_compose=docker-compose-plugin
+    docker_buildx=docker-buildx-plugin
+fi
+if ! command -v docker >/dev/null || ! command -v dockerd >/dev/null; then
+    packages+=("$docker_engine")
+fi
+docker compose version >/dev/null 2>&1 || packages+=("$docker_compose")
+docker buildx version >/dev/null 2>&1 || packages+=("$docker_buildx")
+
 if (( ${#packages[@]} )); then
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
@@ -41,6 +56,11 @@ fi
 IFS=: read -r _ _ account_uid _ _ account_home _ < <(getent passwd "$account")
 [[ $account_uid != 0 && $account_home == /* && $account_home != / ]] ||
     fail "Expected a non-root $account account with a home directory."
+
+if [[ " $(id -Gn "$account") " != *' docker '* ]]; then
+    usermod -aG docker "$account"
+fi
+systemctl enable --now docker
 
 cd /
 runuser -u "$account" -- env -i HOME="$account_home" USER="$account" LOGNAME="$account" \
@@ -77,6 +97,11 @@ fi
 project="$checkout/reference_examples/terminal_bench_2"
 [[ -f $project/uv.lock ]] || fail "Missing dependency lockfile at $project/uv.lock."
 
+docker --host unix:///var/run/docker.sock info >/dev/null ||
+    fail "Could not access the local Docker engine as $USER."
+docker compose version
+docker buildx version
+
 cd "$HOME"
 if ! command -v uv >/dev/null; then
     curl -fsSL https://astral.sh/uv/install.sh |
@@ -104,5 +129,6 @@ printf '\nMeta-Harness is ready at %s (%s).\n' "$PWD" "$commit"
 printf 'Switch accounts with: su - meta-harness\n'
 printf 'If needed, add tools to PATH: export PATH="$HOME/.local/bin:$PATH"\n'
 printf 'Sign in with: codex login --device-auth\n'
-printf 'Configure VULTR_INFERENCE_API_KEY and RUNLOOP_API_KEY, then open tmux and launch from the directory above.\n'
+printf 'Configure VULTR_INFERENCE_API_KEY and set HARBOR_ENVIRONMENT=docker in the project .env.\n'
+printf 'Open tmux and launch from the directory above.\n'
 ACCOUNT_SETUP

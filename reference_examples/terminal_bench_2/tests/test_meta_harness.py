@@ -163,6 +163,12 @@ class TimeoutWiringTests(unittest.TestCase):
         environment_flag = timeout_args.index("-e")
         self.assertEqual(timeout_args[environment_flag + 1], "modal")
 
+    def test_shell_runner_supports_local_docker(self) -> None:
+        command_args, _ = self._run_shell("docker", external_timeout=True)
+
+        environment_flag = command_args.index("-e")
+        self.assertEqual(command_args[environment_flag + 1], "docker")
+
     def test_shell_runner_defers_to_external_timeout(self) -> None:
         command_args, _ = self._run_shell(external_timeout=True)
 

@@ -78,9 +78,12 @@ def _rate_str(rate):
 
 EVOLVE_DIR = Path(__file__).resolve().parent
 _requested_model = os.environ.get("HARBOR_MODEL")
+_requested_environment = os.environ.get("HARBOR_ENVIRONMENT")
 load_dotenv(EVOLVE_DIR / ".env", override=True)
 if _requested_model:
     os.environ["HARBOR_MODEL"] = _requested_model
+if _requested_environment:
+    os.environ["HARBOR_ENVIRONMENT"] = _requested_environment
 LOGS_DIR = EVOLVE_DIR / "logs"
 JOBS_DIR = EVOLVE_DIR / "jobs"
 PENDING_EVAL = LOGS_DIR / "pending_eval.json"
