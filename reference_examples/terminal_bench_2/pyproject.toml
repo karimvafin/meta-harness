@@ -14,4 +14,4 @@ dependencies = [
 package = false
 
 [tool.uv.sources]
-terminal-bench = { git = "https://github.com/harbor-framework/terminal-bench.git", rev = "1a6ffa9674b571da0ed040c470cb40c4d85f9b9b" }
+terminal-bench = { git = "https://github.com/harbor-framework/terminal-bench-1.git", rev = "1a6ffa9674b571da0ed040c470cb40c4d85f9b9b" }

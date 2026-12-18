@@ -94,7 +94,7 @@ The direct TB2 example dependencies are pinned in `pyproject.toml`:
 - `litellm==1.84.10`
 - `python-dotenv==1.2.2`
 - `tenacity==9.1.4`
-- `terminal-bench==0.2.18` from `harbor-framework/terminal-bench` commit `1a6ffa9674b571da0ed040c470cb40c4d85f9b9b`
+- `terminal-bench==0.2.18` from `harbor-framework/terminal-bench-1` commit `1a6ffa9674b571da0ed040c470cb40c4d85f9b9b`
 
 ## Ubuntu VPS
 
