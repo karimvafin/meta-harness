@@ -96,4 +96,39 @@ The direct TB2 example dependencies are pinned in `pyproject.toml`:
 - `tenacity==9.1.4`
 - `terminal-bench==0.2.18` from `harbor-framework/terminal-bench` commit `1a6ffa9674b571da0ed040c470cb40c4d85f9b9b`
 
-If you want a local lockfile for your environment, run `uv lock` from this directory.
+## Ubuntu VPS
+
+Connect to the VPS as root with `ssh harness_evolution_vps`. On the VPS,
+download the installer from the published commit on `my_branch` and run it.
+Replace the placeholder with the full commit SHA.
+
+```bash
+sha=PASTE_PUBLISHED_COMMIT_SHA_HERE
+cd /root
+curl -fsSL "https://raw.githubusercontent.com/karimvafin/meta-harness/$sha/scripts/setup-vps.sh" -o setup-vps.sh &&
+    bash setup-vps.sh "$sha"
+```
+
+To verify a rerun, run `bash /root/setup-vps.sh "$sha"` again in the same shell.
+Use the same SHA on a replacement Ubuntu VPS. Setup uses `~/meta-harness` in
+the `meta-harness` account and syncs the Terminal-Bench 2 environment from
+`uv.lock`.
+
+After setup passes, log in as root on the VPS and switch to the experiment
+account:
+
+```bash
+su - meta-harness
+export PATH="$HOME/.local/bin:$PATH"
+codex login --device-auth
+cd ~/meta-harness/reference_examples/terminal_bench_2
+```
+
+Configure `ANTHROPIC_API_KEY` and `RUNLOOP_API_KEY` separately in this
+directory's `.env` with mode `0600`. Open a tmux session and launch an
+experiment manually:
+
+```bash
+tmux new -s meta-harness -c "$PWD"
+uv run --locked python meta_harness.py --iterations 1
+```
