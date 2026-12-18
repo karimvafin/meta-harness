@@ -21,7 +21,14 @@ from pathlib import Path
 
 import claude_wrapper
 from dotenv import load_dotenv
-from solver import CLAUDE_MODEL, SolverConfigurationError, selected_solver
+from solver import (
+    CLAUDE_MODEL,
+    TASK_TIMEOUT_ENV,
+    SolverConfigurationError,
+    ValidationTaskTimeoutError,
+    selected_solver,
+    task_timeout_seconds,
+)
 
 # ── ANSI colors ──────────────────────────────────────────────
 _USE_COLOR = sys.stdout.isatty()
@@ -79,11 +86,14 @@ def _rate_str(rate):
 EVOLVE_DIR = Path(__file__).resolve().parent
 _requested_model = os.environ.get("HARBOR_MODEL")
 _requested_environment = os.environ.get("HARBOR_ENVIRONMENT")
+_requested_task_timeout = os.environ.get(TASK_TIMEOUT_ENV)
 load_dotenv(EVOLVE_DIR / ".env", override=True)
 if _requested_model:
     os.environ["HARBOR_MODEL"] = _requested_model
 if _requested_environment:
     os.environ["HARBOR_ENVIRONMENT"] = _requested_environment
+if _requested_task_timeout:
+    os.environ[TASK_TIMEOUT_ENV] = _requested_task_timeout
 LOGS_DIR = EVOLVE_DIR / "logs"
 JOBS_DIR = EVOLVE_DIR / "jobs"
 PENDING_EVAL = LOGS_DIR / "pending_eval.json"
@@ -145,7 +155,7 @@ def validate_agent_class(import_path):
     return agent_class
 
 
-def harbor_run(import_path, job_name, n_trials=2, n_concurrent=None):
+def harbor_run(import_path, job_name, n_trials=2, n_concurrent=None, task_timeout=None):
     """Run Harbor on the paper TB2 config using the selected environment.
 
     The result is None if Harbor fails or times out.
@@ -167,6 +177,8 @@ def harbor_run(import_path, job_name, n_trials=2, n_concurrent=None):
     env["HARBOR_MODEL"] = SOLVER.model
     env["HARBOR_TIMEOUT_SECONDS"] = str(HARBOR_TIMEOUT_SECONDS)
     env["HARBOR_EXTERNAL_TIMEOUT"] = "1"
+    if task_timeout is not None:
+        env[TASK_TIMEOUT_ENV] = str(task_timeout)
 
     try:
         result = subprocess.run(
@@ -226,7 +238,10 @@ def parse_job_results(job_dir, expected_trials=None):
             task_rewards.setdefault(task, []).append(0.0)
             continue
 
+        exception = r.get("exception_info") or {}
         vr = r.get("verifier_result") or {}
+        if exception.get("exception_type") == ValidationTaskTimeoutError.__name__:
+            vr = {}
         reward = (vr.get("rewards") or {}).get("reward")
         task_rewards.setdefault(task, []).append(
             float(reward) if reward is not None else 0.0
@@ -551,18 +566,24 @@ def fresh_start():
     print("  Fresh start: cleared generated agents/ files and log files")
 
 
-def record_run_solver():
+def record_run_solver(task_timeout=None):
     path = LOGS_DIR / "solver.json"
     current = {"model": SOLVER.model, "api_base": SOLVER.api_base}
+    if task_timeout is not None:
+        current["task_timeout_seconds"] = task_timeout
     if path.exists():
         recorded = json.loads(path.read_text())
     elif any(LOGS_DIR.iterdir()) or any(JOBS_DIR.iterdir()):
         recorded = {"model": CLAUDE_MODEL, "api_base": None}
     else:
         recorded = current
-    if recorded != current:
+    if recorded.get("model") != SOLVER.model or recorded.get("api_base") != SOLVER.api_base:
         raise SolverConfigurationError(
             f"This run uses {recorded['model']}. Choose a new --run-name for {SOLVER.model}."
+        )
+    if recorded.get("task_timeout_seconds") != task_timeout:
+        raise SolverConfigurationError(
+            "This run used a different task timeout. Choose a new --run-name."
         )
     if not path.exists():
         path.write_text(json.dumps(current, indent=2) + "\n")
@@ -617,7 +638,7 @@ def run_evolve(args):
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
-    record_run_solver()
+    record_run_solver(args.task_timeout)
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.fresh:
@@ -654,6 +675,7 @@ def run_evolve(args):
                     bl_job,
                     n_trials=args.trials,
                     n_concurrent=args.concurrent,
+                    task_timeout=args.task_timeout,
                 )
                 baseline_dirs[bl_name] = bl_dir
                 elapsed = time.time() - t0
@@ -776,6 +798,7 @@ def run_evolve(args):
                 job_name,
                 n_trials=args.trials,
                 n_concurrent=args.concurrent,
+                task_timeout=args.task_timeout,
             )
             elapsed = time.time() - t0
             if job_result:
@@ -888,6 +911,7 @@ def run_evolve(args):
                 job_name,
                 n_trials=5,
                 n_concurrent=args.concurrent,
+                task_timeout=args.task_timeout,
             )
             if job_dir.exists():
                 task_rewards = parse_job_results(job_dir, expected_trials=5)
@@ -946,6 +970,12 @@ def main():
         help=f"Max concurrent trials (default for {SOLVER.model}: {SOLVER.concurrency})",
     )
     parser.add_argument(
+        "--task-timeout",
+        metavar="SECONDS",
+        default=os.environ.get(TASK_TIMEOUT_ENV) or None,
+        help=f"Wall-clock budget per validation attempt (default: ${TASK_TIMEOUT_ENV} or uncapped)",
+    )
+    parser.add_argument(
         "--validate-agent",
         metavar="MODULE:CLASS",
         help=argparse.SUPPRESS,
@@ -964,6 +994,8 @@ def main():
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
     try:
+        if args.task_timeout is not None:
+            args.task_timeout = task_timeout_seconds(args.task_timeout)
         SOLVER.api_key()
         run_evolve(args)
     except SolverConfigurationError as error:

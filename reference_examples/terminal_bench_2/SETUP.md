@@ -78,6 +78,21 @@ HARBOR_ENVIRONMENT=docker uv run bash scripts/run_eval.sh agents.baseline_kira:A
 
 The shell wrappers use `timeout` when available and fall back to `gtimeout` if GNU coreutils is installed on macOS. If neither command is present, the Harbor run still works but has no shell-level wall-clock timeout. `HARBOR_TIMEOUT_SECONDS` controls both the Python and shell layers and defaults to 28800 seconds (8 hours).
 
+Use `--task-timeout 900` or `--task-timeout 1800` with `meta_harness.py` to
+give each validation attempt 15 or 30 minutes. The budget covers environment
+startup, agent setup and execution, and verification. Harbor records a timed-out
+attempt as failed, cleans up, and continues with the remaining tasks. Cleanup
+can extend past the deadline. The whole-job timeout still applies.
+
+```bash
+uv run --locked python meta_harness.py --iterations 1 --task-timeout 1800 --run-name validation-30m
+```
+
+For standalone evaluation with `scripts/run_eval.sh`, set
+`HARBOR_TASK_TIMEOUT_SECONDS=1800` for the same per-attempt budget. Use a new
+run name when changing the evolution timeout so cached baselines and candidates
+use the same budget.
+
 Provider-free checks, runnable independently:
 
 ```bash

@@ -2,11 +2,48 @@ import asyncio
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from litellm import RateLimitError
 
 import solver
+
+
+class ValidationTimeoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_is_recorded_and_other_trials_can_finish(self):
+        from harbor.trial.trial import Trial
+
+        async def hang():
+            await asyncio.Event().wait()
+
+        async def make_trial(hang_phase):
+            trial = SimpleNamespace(
+                config=SimpleNamespace(trial_name=hang_phase, install_only=False),
+                logger=SimpleNamespace(debug=lambda _: None),
+                _init_result=lambda: None,
+                _emit=AsyncMock(),
+                _prepare=AsyncMock(side_effect=hang if hang_phase == "setup" else None),
+                _run=AsyncMock(side_effect=hang if hang_phase == "execution" else None),
+                _recover_outputs=AsyncMock(),
+                _finalize=AsyncMock(),
+                _close_logger_handler=lambda: None,
+                result=SimpleNamespace(error=None),
+            )
+            trial._record_exception = lambda error: setattr(trial.result, "error", error)
+            return trial
+
+        create = solver.with_validation_timeout(make_trial, 0.01)
+        setup, execution, fast = [
+            await create(phase) for phase in ("setup", "execution", "fast")
+        ]
+        await asyncio.gather(*(Trial.run(trial) for trial in (setup, execution, fast)))
+        for trial in (setup, execution):
+            self.assertIsInstance(trial.result.error, solver.ValidationTaskTimeoutError)
+            trial._recover_outputs.assert_awaited_once()
+        self.assertIsNone(fast.result.error)
+        for trial in (setup, execution, fast):
+            trial._finalize.assert_awaited_once()
 
 
 class SolverSelectionTests(unittest.TestCase):

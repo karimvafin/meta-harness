@@ -14,9 +14,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-# Keep the model and environment selected by the caller.
+# Keep the model, environment and trial budget selected by the caller.
 REQUESTED_MODEL="${HARBOR_MODEL:-}"
 REQUESTED_ENVIRONMENT="${HARBOR_ENVIRONMENT:-}"
+REQUESTED_TASK_TIMEOUT="${HARBOR_TASK_TIMEOUT_SECONDS:-}"
 if [[ -f "$REPO_DIR/.env" ]]; then
     set -a
     # shellcheck source=/dev/null
@@ -24,6 +25,7 @@ if [[ -f "$REPO_DIR/.env" ]]; then
     set +a
 fi
 export HARBOR_MODEL="${REQUESTED_MODEL:-${HARBOR_MODEL:-}}"
+export HARBOR_TASK_TIMEOUT_SECONDS="${REQUESTED_TASK_TIMEOUT:-${HARBOR_TASK_TIMEOUT_SECONDS:-}}"
 
 HARBOR_TIMEOUT_SECONDS="${HARBOR_TIMEOUT_SECONDS:-28800}"
 HARBOR_ENVIRONMENT="${REQUESTED_ENVIRONMENT:-${HARBOR_ENVIRONMENT:-runloop}}"

@@ -14,10 +14,64 @@ CLAUDE_MODEL = "anthropic/claude-opus-4-6"
 VULTR_API_BASE = "https://api.vultrinference.com/v1"
 FREE_CONCURRENCY = 4
 FREE_REQUEST_INTERVAL = 2.1
+TASK_TIMEOUT_ENV = "HARBOR_TASK_TIMEOUT_SECONDS"
 
 
 class SolverConfigurationError(ValueError):
     """A solver setting needs to be corrected before launch."""
+
+
+class ValidationTaskTimeoutError(TimeoutError):
+    """A validation trial used up its wall-clock budget."""
+
+
+def task_timeout_seconds(value):
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        seconds = 0
+    if seconds <= 0:
+        raise SolverConfigurationError(f"{TASK_TIMEOUT_ENV} must be a positive integer.")
+    return seconds
+
+
+def with_validation_timeout(create_trial, seconds):
+    async def create(config):
+        trial = await create_trial(config)
+        prepare, run = trial._prepare, trial._run
+        deadline = None
+
+        async def within_budget(phase):
+            # Keep the deadline inside Trial.run's error handler so Harbor
+            # records the failure and performs its usual recovery and cleanup.
+            budget = asyncio.timeout_at(deadline)
+            try:
+                async with budget:
+                    await phase()
+            except TimeoutError as error:
+                if not budget.expired():
+                    raise
+                raise ValidationTaskTimeoutError(
+                    f"Validation trial exceeded {seconds} seconds"
+                ) from error
+            if budget.expired():
+                raise ValidationTaskTimeoutError(
+                    f"Validation trial exceeded {seconds} seconds"
+                )
+
+        async def prepare_with_timeout():
+            nonlocal deadline
+            deadline = asyncio.get_running_loop().time() + seconds
+            await within_budget(prepare)
+
+        async def run_with_timeout():
+            await within_budget(run)
+
+        trial._prepare = prepare_with_timeout
+        trial._run = run_with_timeout
+        return trial
+
+    return create
 
 
 @dataclass(frozen=True)
@@ -138,6 +192,9 @@ def main():
     solver = selected_solver()
     try:
         api_key = solver.api_key()
+        timeout = os.environ.get(TASK_TIMEOUT_ENV)
+        if timeout:
+            timeout = task_timeout_seconds(timeout)
     except SolverConfigurationError as error:
         print(error, file=sys.stderr)
         return 1
@@ -153,6 +210,14 @@ def main():
         litellm.acompletion = vultr_completion(litellm.acompletion, solver, api_key)
 
     from harbor.cli.main import app
+
+    if timeout:
+        from harbor.trial.trial import Trial
+
+        # Harbor 0.18 uses this factory for each scheduled attempt. Wrap the
+        # instance phases without modifying its scheduler or result handling.
+        create = with_validation_timeout(Trial.create, timeout)
+        Trial.create = staticmethod(create)
 
     app(args=args, prog_name="harbor")
     return 0

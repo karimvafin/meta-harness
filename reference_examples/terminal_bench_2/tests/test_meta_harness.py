@@ -124,13 +124,14 @@ class TimeoutWiringTests(unittest.TestCase):
             ) as run,
         ):
             _, result = meta_harness.harbor_run(
-                "agents.baseline_kira:AgentHarness", "test-job"
+                "agents.baseline_kira:AgentHarness", "test-job", task_timeout=900
             )
 
         self.assertTrue(result)
         self.assertEqual(run.call_args.kwargs["timeout"], 12345)
         self.assertEqual(run.call_args.kwargs["env"]["HARBOR_TIMEOUT_SECONDS"], "12345")
         self.assertEqual(run.call_args.kwargs["env"]["HARBOR_EXTERNAL_TIMEOUT"], "1")
+        self.assertEqual(run.call_args.kwargs["env"]["HARBOR_TASK_TIMEOUT_SECONDS"], "900")
 
     def test_python_runner_does_not_complete_on_timeout(self) -> None:
         timed_out = subprocess.CompletedProcess([], 124, "", "timed out")
