@@ -3,7 +3,7 @@
 This directory contains the Terminal-Bench 2 reference experiment from the paper. The scripts default to Harbor's `runloop` environment and also support Modal:
 
 ```bash
-uv run harbor run ... -d "terminal-bench@2.0" -e runloop
+uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
 HARBOR_ENVIRONMENT=modal uv run bash scripts/run_eval.sh \
   agents.baseline_kira:AgentHarness full 1 1 -i extract-elf
 ```
@@ -11,7 +11,7 @@ HARBOR_ENVIRONMENT=modal uv run bash scripts/run_eval.sh \
 ## Requirements
 
 - Codex CLI on `PATH` for the proposer. Authenticate with `codex login` or set `CODEX_API_KEY`.
-- `ANTHROPIC_API_KEY` for the default solver model.
+- `VULTR_INFERENCE_API_KEY` for the default solver model.
 - One sandbox backend: `RUNLOOP_API_KEY` for Runloop, or Modal authentication.
 - Enough sandbox quota for the concurrency you plan to use.
 - The `terminal-bench` package installed from this directory's `pyproject.toml`.
@@ -31,13 +31,21 @@ The repo root ships `.env.example`, but the shell wrappers in `scripts/` source 
 - Put the same `.env` file in this directory, or
 - Export the needed variables in your shell before running the scripts.
 
-The shipped `runloop` path requires both `ANTHROPIC_API_KEY` and `RUNLOOP_API_KEY`. For larger runs, `runloop` is the intended path.
+Runloop requires `RUNLOOP_API_KEY` in addition to the solver credential.
 
 For Modal, run `modal token new` once or set `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. Then set `HARBOR_ENVIRONMENT=modal`. Runloop remains the default.
 
-The default model in this example is `anthropic/claude-opus-4-6`. Override `HARBOR_MODEL` only if you intentionally want a non-default config.
+The default solver is `vultr/qwen3.8-flash-next:free`. Set `HARBOR_MODEL` in this directory's `.env` or export it in your shell. The exported model takes precedence. Both the standalone evaluator and the evolution loop use this setting.
 
-Default concurrency in this release is `50`. This setup is sensitive to Anthropic API throughput: API tier matters, sharing the same API key with other active projects makes runs slower, and many apparent failures at higher concurrency are actually timeout failures rather than reasoning failures.
+The free model defaults to four concurrent trials. Within each Harbor invocation, up to four inference requests can be in flight, request starts are spaced at least 2.1 seconds apart, and a Vultr `Retry-After` pauses new requests. This pacing also applies to retries. Use separate times for Terminal-Bench and text classification when they use the same Vultr subscription.
+
+For the Opus 4.6 paper configuration, set `ANTHROPIC_API_KEY` and run:
+
+```bash
+HARBOR_MODEL=anthropic/claude-opus-4-6 uv run python meta_harness.py --iterations 1 --run-name opus
+```
+
+The Opus configuration defaults to 50 concurrent trials. Use a new run name whenever you switch solvers.
 
 ## Task Set
 
@@ -70,7 +78,7 @@ For new harness ideas, do not start with the default 89x2 search loop.
 Hard-subset example:
 
 ```bash
-uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness hard 1 50
+uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness hard 1 4
 ```
 
 The shell wrappers use `timeout` when available and fall back to `gtimeout` if GNU coreutils is installed on macOS. If neither command is present, the Harbor run still works but has no shell-level wall-clock timeout. `HARBOR_TIMEOUT_SECONDS` controls both the Python and shell layers and defaults to 28800 seconds (8 hours).
@@ -124,7 +132,7 @@ codex login --device-auth
 cd ~/meta-harness/reference_examples/terminal_bench_2
 ```
 
-Configure `ANTHROPIC_API_KEY` and `RUNLOOP_API_KEY` separately in this
+Configure `VULTR_INFERENCE_API_KEY` and `RUNLOOP_API_KEY` separately in this
 directory's `.env` with mode `0600`. Open a tmux session and launch an
 experiment manually:
 

@@ -27,7 +27,7 @@ You are evolving the **AgentHarness** agent scaffold for Terminal-Bench 2. It is
 
 **The search space is arbitrary Python code.** You can override any method, call any library, make raw API calls, add new tools, change how the LLM is called, rewrite command execution, intercept and transform observations -- anything that's expressible in Python is fair game. The only constraint is that the agent must subclass `harbor.agents.terminus_2.terminus_2.Terminus2` in the same way as `baseline_kira.py` does (for compatibility with the eval harness).
 
-**Model: Claude Opus 4.6.** Evaluation uses the full official 89-task TB2 dataset. `meta_harness.py` chooses the trial count; the default path uses 2 trials per task.
+The iteration prompt specifies the solver, which defaults to Vultr Qwen 3.8 Flash Next Free. Evaluation uses the full official 89-task TB2 dataset. `meta_harness.py` selects the trial count and defaults to two trials per task.
 
 **Key files to read:**
 

@@ -6,7 +6,7 @@ set -euo pipefail
 AGENT_IMPORT_PATH="${1:?Usage: $0 <agent_import_path> [task_set] [runs] [n_concurrent] [extra_harbor_flags...]}"
 TASK_SET="${2:-full}"
 RUNS="${3:-2}"
-N_CONCURRENT="${4:-50}"
+N_CONCURRENT="${4:-}"
 shift "$(( $# < 4 ? $# : 4 ))"
 EXTRA_FLAGS=("$@")
 
@@ -14,15 +14,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
-# Load local .env (override shell environment)
+# Keep the model selected by the caller when loading local settings.
+REQUESTED_MODEL="${HARBOR_MODEL:-}"
 if [[ -f "$REPO_DIR/.env" ]]; then
     set -a
     # shellcheck source=/dev/null
     source "$REPO_DIR/.env"
     set +a
 fi
+export HARBOR_MODEL="${REQUESTED_MODEL:-${HARBOR_MODEL:-}}"
 
-MODEL="${HARBOR_MODEL:-anthropic/claude-opus-4-6}"
 HARBOR_TIMEOUT_SECONDS="${HARBOR_TIMEOUT_SECONDS:-28800}"
 HARBOR_ENVIRONMENT="${HARBOR_ENVIRONMENT:-runloop}"
 
@@ -59,8 +60,6 @@ esac
 echo "agent:       $AGENT_IMPORT_PATH"
 echo "environment: $HARBOR_ENVIRONMENT"
 echo "task_set:    $TASK_SET"
-echo "model:       $MODEL"
-echo "concurrent:  $N_CONCURRENT"
 echo "runs:        $RUNS"
 echo "timeout:     ${HARBOR_TIMEOUT_SECONDS}s"
 echo ""
@@ -75,12 +74,10 @@ if [[ "${HARBOR_EXTERNAL_TIMEOUT:-0}" != "1" ]]; then
 fi
 
 CMD=(
-    uv run harbor run
+    uv run python -m solver "$N_CONCURRENT"
     --agent "$AGENT_IMPORT_PATH"
     -d "terminal-bench@2.0"
-    -m "$MODEL"
     -e "$HARBOR_ENVIRONMENT"
-    -n "$N_CONCURRENT"
     --n-attempts "$RUNS"
     --ak temperature=0.7
 )

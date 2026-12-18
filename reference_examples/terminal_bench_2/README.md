@@ -1,6 +1,6 @@
 # Terminal-Bench 2
 
-Terminal-Bench 2 reference experiment for Meta-Harness. The default search config in this release uses Harbor on the full 89-task TB2 dataset, with 2 search trials per task on Opus 4.6.
+Terminal-Bench 2 reference experiment for Meta-Harness. The default search uses Harbor on the full 89-task TB2 dataset, with two trials per task on Vultr Qwen 3.8 Flash Next Free.
 
 To run the paper's optimized harness, use the [artifact repository](https://github.com/stanford-iris-lab/meta-harness-tbench2-artifact).
 This directory contains the search loop for generating and evaluating new harnesses.
@@ -37,7 +37,7 @@ HARBOR_ENVIRONMENT=modal uv run bash scripts/run_eval.sh \
 When trying a new idea, validate it on the cheaper 30-task `hard` subset before paying for a full default search:
 
 ```bash
-uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness hard 1 50
+uv run bash scripts/run_eval.sh agents.baseline_kira:AgentHarness hard 1 4
 ```
 
 Run one search iteration with the default full-dataset configuration:
@@ -50,12 +50,10 @@ Pass `--full-eval` if you also want the optional 5-trial winner pass on the full
 
 ## Repro And Troubleshooting
 
-- The shipped `runloop` path requires both `ANTHROPIC_API_KEY` and `RUNLOOP_API_KEY`.
+- The default solver requires `VULTR_INFERENCE_API_KEY`. Runloop also requires `RUNLOOP_API_KEY`.
 - The Modal path requires `modal token new` or `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`.
-- The default paper-style config in this release is Opus 4.6, `full`, `89` tasks, `2` search trials, and concurrency `50`.
-- Anthropic API tier matters for both speed and failure rate.
-- Sharing the same Anthropic API key with other active projects can make runs substantially slower.
-- Many failures at higher concurrency are timeout failures caused by insufficient API throughput, not necessarily reasoning failures.
+- Each Harbor run allows four simultaneous requests to the free Vultr model, spaces request starts at least 2.1 seconds apart, and pauses new requests when Vultr sends `Retry-After`.
+- To run the paper's Opus 4.6 configuration, set `HARBOR_MODEL=anthropic/claude-opus-4-6` and `ANTHROPIC_API_KEY`. Use a new `--run-name` when switching solvers.
 - The recommended bring-up order is `extract-elf`, then `hard`, then the full default run.
 
 ## Key Files
@@ -66,7 +64,7 @@ Pass `--full-eval` if you also want the optional 5-trial winner pass on the full
 
 ## Runtime And Cost
 
-With Opus 4.6 and a high-tier API key, the default 89x2 search run at concurrency `50` takes about 4-6 hours and costs roughly $500 _per iteration_.
+The paper's 89×2 search run with Opus 4.6, a high-tier API key, and concurrency 50 took about 4–6 hours and cost roughly $500 per iteration.
 
 The Harbor wall-clock timeout defaults to 8 hours. Override it for both the Python and shell layers with `HARBOR_TIMEOUT_SECONDS`.
 

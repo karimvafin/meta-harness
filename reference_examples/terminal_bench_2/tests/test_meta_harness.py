@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ import meta_harness
 from agents.baseline_kira import AgentHarness
 from harbor.llms.base import LLMResponse
 from harbor.models.agent.context import AgentContext
+from solver import CLAUDE_MODEL, VULTR_API_BASE, VULTR_FREE_MODEL, Solver
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,7 +74,7 @@ class TimeoutWiringTests(unittest.TestCase):
             fake_timeout.chmod(0o755)
             fake_uv.write_text(
                 "#!/usr/bin/env bash\n"
-                'if [[ "$*" == *"harbor run"* ]]; then\n'
+                'if [[ "$*" == *"-m solver"* ]]; then\n'
                 '  printf "%s\\n" "$@" > "$CAPTURE"\n'
                 '  printf "%s" "$PYTHONPATH" > "$CAPTURE_PYTHONPATH"\n'
                 "fi\n"
@@ -145,7 +147,7 @@ class TimeoutWiringTests(unittest.TestCase):
         self.assertEqual(
             timeout_args[:3], ["--signal=TERM", "--kill-after=60", "12345"]
         )
-        self.assertEqual(timeout_args[3:6], ["uv", "run", "harbor"])
+        self.assertEqual(timeout_args[3:8], ["uv", "run", "python", "-m", "solver"])
         agent_flag = timeout_args.index("--agent")
         self.assertEqual(
             timeout_args[agent_flag + 1], "agents.baseline_kira:AgentHarness"
@@ -164,7 +166,44 @@ class TimeoutWiringTests(unittest.TestCase):
     def test_shell_runner_defers_to_external_timeout(self) -> None:
         command_args, _ = self._run_shell(external_timeout=True)
 
-        self.assertEqual(command_args[:3], ["run", "harbor", "run"])
+        self.assertEqual(command_args[:5], ["run", "python", "-m", "solver", "1"])
+
+
+class SolverRunTests(unittest.TestCase):
+    def test_cached_job_matches_pinned_harbor_config(self):
+        solver = Solver(VULTR_FREE_MODEL)
+        agent = {
+            "model_name": solver.harbor_model,
+            "kwargs": {"api_base": VULTR_API_BASE},
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            meta_harness, "SOLVER", solver
+        ):
+            job_dir = Path(tmp)
+            config = job_dir / "config.json"
+            config.write_text(json.dumps({"agents": [agent], "n_attempts": 2}))
+            self.assertTrue(meta_harness.baseline_config_matches(job_dir, 2))
+            self.assertFalse(meta_harness.baseline_config_matches(job_dir, 1))
+            agent["kwargs"] = {}
+            config.write_text(json.dumps({"agents": [agent], "n_attempts": 2}))
+            self.assertFalse(meta_harness.baseline_config_matches(job_dir, 2))
+
+    def test_legacy_run_can_resume_with_claude_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp) / "logs"
+            jobs = Path(tmp) / "jobs"
+            logs.mkdir()
+            jobs.mkdir()
+            (logs / "frontier_val.json").write_text("{}")
+            with (
+                mock.patch.object(meta_harness, "LOGS_DIR", logs),
+                mock.patch.object(meta_harness, "JOBS_DIR", jobs),
+                mock.patch.object(meta_harness, "SOLVER", Solver(CLAUDE_MODEL)),
+            ):
+                meta_harness.record_run_solver()
+                with mock.patch.object(meta_harness, "SOLVER", Solver(VULTR_FREE_MODEL)):
+                    with self.assertRaisesRegex(ValueError, "Choose a new --run-name"):
+                        meta_harness.record_run_solver()
 
 
 class KiraLoopSignatureTests(unittest.IsolatedAsyncioTestCase):

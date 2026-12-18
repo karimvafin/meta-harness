@@ -21,6 +21,7 @@ from pathlib import Path
 
 import claude_wrapper
 from dotenv import load_dotenv
+from solver import CLAUDE_MODEL, SolverConfigurationError, selected_solver
 
 # ── ANSI colors ──────────────────────────────────────────────
 _USE_COLOR = sys.stdout.isatty()
@@ -75,9 +76,11 @@ def _rate_str(rate):
     return _red(s)
 
 
-load_dotenv(override=True)
-
-EVOLVE_DIR = Path(__file__).parent
+EVOLVE_DIR = Path(__file__).resolve().parent
+_requested_model = os.environ.get("HARBOR_MODEL")
+load_dotenv(EVOLVE_DIR / ".env", override=True)
+if _requested_model:
+    os.environ["HARBOR_MODEL"] = _requested_model
 LOGS_DIR = EVOLVE_DIR / "logs"
 JOBS_DIR = EVOLVE_DIR / "jobs"
 PENDING_EVAL = LOGS_DIR / "pending_eval.json"
@@ -96,9 +99,8 @@ N_EVAL_TASKS = 89  # full official TB2 dataset used in the paper runs
 
 SMOKE_TEST_TASK = "extract-elf"  # simple task, reliably fast
 
-MODEL = "anthropic/claude-opus-4-6"
+SOLVER = selected_solver()
 DEFAULT_SEARCH_TRIALS = 2
-DEFAULT_CONCURRENCY = 50
 HARBOR_TIMEOUT_SECONDS = int(os.environ.get("HARBOR_TIMEOUT_SECONDS", 8 * 60 * 60))
 
 _interrupted = False
@@ -113,12 +115,7 @@ def _handle_signal(signum, frame):
 def run_cmd(cmd, timeout=HARBOR_TIMEOUT_SECONDS, cwd=None):
     """Run a subprocess; return CompletedProcess (returncode=124 on timeout)."""
     env = os.environ.copy()
-    env["HARBOR_MODEL"] = MODEL
-    # Ensure dotenv-loaded keys survive through uv run subprocess
-    for key in ("RUNLOOP_API_KEY", "ANTHROPIC_API_KEY"):
-        val = os.environ.get(key)
-        if val:
-            env[key] = val
+    env["HARBOR_MODEL"] = SOLVER.model
     try:
         return subprocess.run(
             cmd, cwd=cwd, timeout=timeout, capture_output=True, text=True, env=env
@@ -145,7 +142,7 @@ def validate_agent_class(import_path):
     return agent_class
 
 
-def harbor_run(import_path, job_name, n_trials=2, n_concurrent=10):
+def harbor_run(import_path, job_name, n_trials=2, n_concurrent=None):
     """Run Harbor on the paper TB2 config using the selected environment.
 
     The result is None if Harbor fails or times out.
@@ -156,7 +153,7 @@ def harbor_run(import_path, job_name, n_trials=2, n_concurrent=10):
         import_path,
         EVAL_TASK_SET,
         str(n_trials),
-        str(n_concurrent),
+        str(SOLVER.concurrency if n_concurrent is None else n_concurrent),
         "--job-name",
         job_name,
         "--jobs-dir",
@@ -164,7 +161,7 @@ def harbor_run(import_path, job_name, n_trials=2, n_concurrent=10):
     ]
 
     env = os.environ.copy()
-    env["HARBOR_MODEL"] = MODEL
+    env["HARBOR_MODEL"] = SOLVER.model
     env["HARBOR_TIMEOUT_SECONDS"] = str(HARBOR_TIMEOUT_SECONDS)
     env["HARBOR_EXTERNAL_TIMEOUT"] = "1"
 
@@ -509,10 +506,10 @@ def smoke_test(name, import_path, timeout=1800):
 
 
 def render_task_prompt(iteration, n_trials):
-    """Build the prompt for the proposer Claude session."""
+    """Build the prompt for the Codex proposer."""
     return (
         f"Run iteration {iteration} of the scaffold evolution loop (KIRA track). "
-        f"Model: {MODEL} (Opus). "
+        f"Solver model: {SOLVER.model}. "
         f"Start from agents/baseline_kira.py as the parent.\n\n"
         f"## Eval split: {N_EVAL_TASKS} official TB2 tasks x {n_trials} trials\n\n"
         f"This reference example uses the full TB2 dataset from the paper runs. "
@@ -551,6 +548,56 @@ def fresh_start():
     print("  Fresh start: cleared generated agents/ files and log files")
 
 
+def record_run_solver():
+    path = LOGS_DIR / "solver.json"
+    current = {"model": SOLVER.model, "api_base": SOLVER.api_base}
+    if path.exists():
+        recorded = json.loads(path.read_text())
+    elif any(LOGS_DIR.iterdir()) or any(JOBS_DIR.iterdir()):
+        recorded = {"model": CLAUDE_MODEL, "api_base": None}
+    else:
+        recorded = current
+    if recorded != current:
+        raise SolverConfigurationError(
+            f"This run uses {recorded['model']}. Choose a new --run-name for {SOLVER.model}."
+        )
+    if not path.exists():
+        path.write_text(json.dumps(current, indent=2) + "\n")
+
+
+def baseline_config_matches(job_dir, n_trials):
+    try:
+        config = json.loads((job_dir / "config.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    agents = config.get("agents")
+    if agents:
+        if len(agents) != 1:
+            return False
+        agent = agents[0]
+    else:
+        agent = config.get("agent", {})
+    model_name = agent.get("model_name") or agent.get("model") or config.get("model")
+    return (
+        model_name == SOLVER.harbor_model
+        and agent.get("kwargs", {}).get("api_base") == SOLVER.api_base
+        and config.get("n_attempts") == n_trials
+    )
+
+
+def baseline_job_dir(name, n_trials):
+    prefix = f"{name}-t{n_trials}"
+    job_dir = JOBS_DIR / prefix
+    suffix = 1
+    while job_dir.exists() and any(job_dir.iterdir()):
+        if baseline_config_matches(job_dir, n_trials):
+            break
+        print(f"  {_yellow('stale')} {job_dir.name}: solver or trial config mismatch")
+        suffix += 1
+        job_dir = JOBS_DIR / f"{prefix}-{suffix}"
+    return job_dir
+
+
 def run_evolve(args):
     global JOBS_DIR, LOGS_DIR, PENDING_EVAL, FRONTIER_VAL, EVOLUTION_SUMMARY
 
@@ -567,6 +614,7 @@ def run_evolve(args):
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    record_run_solver()
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.fresh:
@@ -574,7 +622,7 @@ def run_evolve(args):
 
     n_tasks = N_EVAL_TASKS
     print(
-        f"{_ts()} {_bold('Evolution (KIRA track)')}  run={_cyan(run_name)}  model={_cyan(MODEL)}  iters={args.iterations}  trials={args.trials}  tasks={n_tasks}"
+        f"{_ts()} {_bold('Evolution (KIRA track)')}  run={_cyan(run_name)}  model={_cyan(SOLVER.model)}  iters={args.iterations}  trials={args.trials}  tasks={n_tasks}"
     )
 
     # ── Phase 0: Baselines ─────────────────────────────────────
@@ -585,37 +633,12 @@ def run_evolve(args):
         )
 
     for bl_name, bl_import in BASELINES:
-        bl_job = f"{bl_name}-t{args.trials}"
-        bl_dir = JOBS_DIR / bl_job
+        bl_dir = baseline_job_dir(bl_name, args.trials)
+        bl_job = bl_dir.name
         baseline_dirs[bl_name] = bl_dir
 
         if not args.skip_baseline:
-            cached_ok = False
             if bl_dir.exists() and parse_job_results(bl_dir):
-                # Validate cached baseline matches current config
-                cfg_file = bl_dir / "config.json"
-                if cfg_file.exists():
-                    try:
-                        cfg = json.loads(cfg_file.read_text())
-                        cfg_model = cfg.get("model") or cfg.get("agent", {}).get(
-                            "model", ""
-                        )
-                        cfg_attempts = cfg.get("n_attempts", 0)
-                        if MODEL not in str(cfg_model):
-                            print(
-                                f"  {_yellow('stale')} {bl_name}: model mismatch (cached={cfg_model}, want={MODEL}), re-running"
-                            )
-                        elif cfg_attempts != args.trials:
-                            print(
-                                f"  {_yellow('stale')} {bl_name}: trials mismatch (cached={cfg_attempts}, want={args.trials}), re-running"
-                            )
-                        else:
-                            cached_ok = True
-                    except (json.JSONDecodeError, OSError):
-                        pass
-                else:
-                    cached_ok = True  # no config to check, trust it
-            if cached_ok:
                 print(f"  {_dim('cached')} {bl_name}: {bl_dir}")
             else:
                 print(
@@ -916,8 +939,8 @@ def main():
     parser.add_argument(
         "--concurrent",
         type=int,
-        default=DEFAULT_CONCURRENCY,
-        help="Max concurrent trials (default: 50)",
+        default=SOLVER.concurrency,
+        help=f"Max concurrent trials (default for {SOLVER.model}: {SOLVER.concurrency})",
     )
     parser.add_argument(
         "--validate-agent",
@@ -937,7 +960,12 @@ def main():
 
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
-    run_evolve(args)
+    try:
+        SOLVER.api_key()
+        run_evolve(args)
+    except SolverConfigurationError as error:
+        print(error, file=sys.stderr)
+        return 1
     return 0
 
 

@@ -104,5 +104,5 @@ printf '\nMeta-Harness is ready at %s (%s).\n' "$PWD" "$commit"
 printf 'Switch accounts with: su - meta-harness\n'
 printf 'If needed, add tools to PATH: export PATH="$HOME/.local/bin:$PATH"\n'
 printf 'Sign in with: codex login --device-auth\n'
-printf 'Configure ANTHROPIC_API_KEY and RUNLOOP_API_KEY, then open tmux and launch from the directory above.\n'
+printf 'Configure VULTR_INFERENCE_API_KEY and RUNLOOP_API_KEY, then open tmux and launch from the directory above.\n'
 ACCOUNT_SETUP
