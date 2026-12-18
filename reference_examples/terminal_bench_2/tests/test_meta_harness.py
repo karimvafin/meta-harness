@@ -124,7 +124,7 @@ class TimeoutWiringTests(unittest.TestCase):
             ) as run,
         ):
             _, result = meta_harness.harbor_run(
-                "agents.baseline_kira:AgentHarness", "test-job", task_timeout=900
+                "agents.baseline_kira:AgentHarness", "test-job", task_timeout=900, n_tasks=20
             )
 
         self.assertTrue(result)
@@ -132,6 +132,7 @@ class TimeoutWiringTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["env"]["HARBOR_TIMEOUT_SECONDS"], "12345")
         self.assertEqual(run.call_args.kwargs["env"]["HARBOR_EXTERNAL_TIMEOUT"], "1")
         self.assertEqual(run.call_args.kwargs["env"]["HARBOR_TASK_TIMEOUT_SECONDS"], "900")
+        self.assertEqual(run.call_args.args[0][-2:], ["--n-tasks", "20"])
 
     def test_python_runner_does_not_complete_on_timeout(self) -> None:
         timed_out = subprocess.CompletedProcess([], 124, "", "timed out")
@@ -211,6 +212,18 @@ class SolverRunTests(unittest.TestCase):
                 with mock.patch.object(meta_harness, "SOLVER", Solver(VULTR_FREE_MODEL)):
                     with self.assertRaisesRegex(ValueError, "Choose a new --run-name"):
                         meta_harness.record_run_solver()
+
+    def test_subset_run_requires_same_task_count_on_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            with (
+                mock.patch.object(meta_harness, "LOGS_DIR", run_dir),
+                mock.patch.object(meta_harness, "JOBS_DIR", run_dir),
+            ):
+                meta_harness.record_run_solver(n_tasks=20)
+                meta_harness.record_run_solver(n_tasks=20)
+                with self.assertRaisesRegex(ValueError, "different task count"):
+                    meta_harness.record_run_solver()
 
 
 class KiraLoopSignatureTests(unittest.IsolatedAsyncioTestCase):

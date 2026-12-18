@@ -45,7 +45,8 @@ The Opus configuration defaults to 50 concurrent trials. Use a new run name when
 
 - Dataset ID in the paper code: `terminal-bench@2.0`
 - `meta_harness.py` defaults to the full TB2 dataset: 89 tasks, 2 search trials each
-- `--full-eval` adds the optional 5-trial winner pass on the full dataset
+- `--n-tasks N` uses the first N tasks in dataset order for baselines, candidate scoring, and the optional final evaluation
+- `--full-eval` adds an optional five-trial winner pass on that same task set
 - The paper submission metadata targeted `laude-institute/terminal-bench-2` commit `69671fbaac6d67a7ef0dfec016cc38a64ef7a77c`
 
 ## Smoke Check
@@ -92,6 +93,17 @@ For standalone evaluation with `scripts/run_eval.sh`, set
 `HARBOR_TASK_TIMEOUT_SECONDS=1800` for the same per-attempt budget. Use a new
 run name when changing the evolution timeout so cached baselines and candidates
 use the same budget.
+
+For one evolution iteration on 20 tasks, with one attempt per task:
+
+```bash
+HARBOR_ENVIRONMENT=docker uv run --locked python meta_harness.py \
+  --iterations 1 --n-tasks 20 --trials 1 --concurrent 1 --task-timeout 900 \
+  --skip-smoke --run-name tb2-20
+```
+
+This skips the separate `extract-elf` smoke check. Use a new run name when
+changing the task count.
 
 Provider-free checks, runnable independently:
 

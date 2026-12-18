@@ -48,7 +48,7 @@ Run one search iteration with the default full-dataset configuration:
 uv run python meta_harness.py --iterations 1
 ```
 
-Pass `--full-eval` if you also want the optional 5-trial winner pass on the full dataset.
+Pass `--n-tasks 20` for a 20-task run. The optional `--full-eval` repeats the winner five times per task on the selected set.
 
 ## Repro And Troubleshooting
 

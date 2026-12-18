@@ -155,7 +155,14 @@ def validate_agent_class(import_path):
     return agent_class
 
 
-def harbor_run(import_path, job_name, n_trials=2, n_concurrent=None, task_timeout=None):
+def harbor_run(
+    import_path,
+    job_name,
+    n_trials=2,
+    n_concurrent=None,
+    task_timeout=None,
+    n_tasks=N_EVAL_TASKS,
+):
     """Run Harbor on the paper TB2 config using the selected environment.
 
     The result is None if Harbor fails or times out.
@@ -172,6 +179,8 @@ def harbor_run(import_path, job_name, n_trials=2, n_concurrent=None, task_timeou
         "--jobs-dir",
         str(JOBS_DIR),
     ]
+    if n_tasks < N_EVAL_TASKS:
+        cmd.extend(["--n-tasks", str(n_tasks)])
 
     env = os.environ.copy()
     env["HARBOR_MODEL"] = SOLVER.model
@@ -523,14 +532,14 @@ def smoke_test(name, import_path, timeout=1800):
     return True
 
 
-def render_task_prompt(iteration, n_trials):
+def render_task_prompt(iteration, n_trials, n_tasks=N_EVAL_TASKS):
     """Build the prompt for the Codex proposer."""
     return (
         f"Run iteration {iteration} of the scaffold evolution loop (KIRA track). "
         f"Solver model: {SOLVER.model}. "
         f"Start from agents/baseline_kira.py as the parent.\n\n"
-        f"## Eval split: {N_EVAL_TASKS} official TB2 tasks x {n_trials} trials\n\n"
-        f"This reference example uses the full TB2 dataset from the paper runs. "
+        f"## Evaluation: {n_tasks} official TB2 tasks x {n_trials} trials\n\n"
+        f"Each candidate is evaluated on the same tasks as the baselines. "
         f"Focus on scaffold changes that help the agent solve complex, long-horizon tasks.\n\n"
         f"## Run directories\n"
         f"All logs and results for this run are under `{LOGS_DIR}/`.\n"
@@ -566,11 +575,13 @@ def fresh_start():
     print("  Fresh start: cleared generated agents/ files and log files")
 
 
-def record_run_solver(task_timeout=None):
+def record_run_solver(task_timeout=None, n_tasks=N_EVAL_TASKS):
     path = LOGS_DIR / "solver.json"
     current = {"model": SOLVER.model, "api_base": SOLVER.api_base}
     if task_timeout is not None:
         current["task_timeout_seconds"] = task_timeout
+    if n_tasks < N_EVAL_TASKS:
+        current["n_tasks"] = n_tasks
     if path.exists():
         recorded = json.loads(path.read_text())
     elif any(LOGS_DIR.iterdir()) or any(JOBS_DIR.iterdir()):
@@ -584,6 +595,10 @@ def record_run_solver(task_timeout=None):
     if recorded.get("task_timeout_seconds") != task_timeout:
         raise SolverConfigurationError(
             "This run used a different task timeout. Choose a new --run-name."
+        )
+    if recorded.get("n_tasks", N_EVAL_TASKS) != n_tasks:
+        raise SolverConfigurationError(
+            "This run used a different task count. Choose a new --run-name."
         )
     if not path.exists():
         path.write_text(json.dumps(current, indent=2) + "\n")
@@ -638,13 +653,13 @@ def run_evolve(args):
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
-    record_run_solver(args.task_timeout)
+    n_tasks = args.n_tasks
+    record_run_solver(args.task_timeout, n_tasks)
     AGENTS_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.fresh:
         fresh_start()
 
-    n_tasks = N_EVAL_TASKS
     print(
         f"{_ts()} {_bold('Evolution (KIRA track)')}  run={_cyan(run_name)}  model={_cyan(SOLVER.model)}  iters={args.iterations}  trials={args.trials}  tasks={n_tasks}"
     )
@@ -676,6 +691,7 @@ def run_evolve(args):
                     n_trials=args.trials,
                     n_concurrent=args.concurrent,
                     task_timeout=args.task_timeout,
+                    n_tasks=n_tasks,
                 )
                 baseline_dirs[bl_name] = bl_dir
                 elapsed = time.time() - t0
@@ -721,7 +737,7 @@ def run_evolve(args):
             PENDING_EVAL.unlink()
 
         propose_start = time.time()
-        task_prompt = render_task_prompt(iteration, args.trials)
+        task_prompt = render_task_prompt(iteration, args.trials, n_tasks)
         print(f"  {_ts()} {_cyan('proposing')} new candidates...", flush=True)
         ok = propose_codex(task_prompt, iteration, timeout=args.propose_timeout)
         propose_time = time.time() - propose_start
@@ -799,6 +815,7 @@ def run_evolve(args):
                 n_trials=args.trials,
                 n_concurrent=args.concurrent,
                 task_timeout=args.task_timeout,
+                n_tasks=n_tasks,
             )
             elapsed = time.time() - t0
             if job_result:
@@ -885,7 +902,7 @@ def run_evolve(args):
             f"  {_dim(f'timing: propose={_elapsed(propose_time)} bench={_elapsed(bench_time)} total={_elapsed(wall_time)}')}"
         )
 
-    # ── Phase Final: Winners get 5-trial eval on the full dataset ────────────
+    # ── Phase Final: Re-evaluate the winner on the same tasks ────────────────
     if _interrupted or not args.full_eval:
         return
 
@@ -912,6 +929,7 @@ def run_evolve(args):
                 n_trials=5,
                 n_concurrent=args.concurrent,
                 task_timeout=args.task_timeout,
+                n_tasks=n_tasks,
             )
             if job_dir.exists():
                 task_rewards = parse_job_results(job_dir, expected_trials=5)
@@ -940,6 +958,15 @@ def main():
         help="Trials per task during evolution (default: 2)",
     )
     parser.add_argument(
+        "--n-tasks",
+        type=int,
+        default=N_EVAL_TASKS,
+        help=(
+            "Use the first N dataset tasks for baseline, search and final evaluation "
+            f"(default: {N_EVAL_TASKS})"
+        ),
+    )
+    parser.add_argument(
         "--propose-timeout",
         type=int,
         default=2400,
@@ -961,7 +988,7 @@ def main():
     parser.add_argument(
         "--full-eval",
         action="store_true",
-        help="Run the optional 5-trial winner eval on the full dataset",
+        help="Run the optional 5-trial winner eval on the same tasks",
     )
     parser.add_argument(
         "--concurrent",
@@ -981,6 +1008,8 @@ def main():
         help=argparse.SUPPRESS,
     )
     args = parser.parse_args()
+    if not 1 <= args.n_tasks <= N_EVAL_TASKS:
+        parser.error(f"--n-tasks must be between 1 and {N_EVAL_TASKS}")
 
     if args.validate_agent:
         try:
