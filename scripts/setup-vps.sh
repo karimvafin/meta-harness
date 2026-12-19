@@ -22,7 +22,7 @@ exec 9>/run/lock/meta-harness-setup.lock
 flock 9
 
 packages=()
-for package in ca-certificates curl git tmux xz-utils; do
+for package in bubblewrap ca-certificates curl git tmux xz-utils; do
     case $package in
         git|tmux) command -v "$package" >/dev/null && continue ;;
     esac
@@ -118,6 +118,9 @@ uv sync --locked --managed-python --python 3.12
 git --version
 tmux -V
 codex --version
+# Exercise Ubuntu's Bubblewrap setup as the proposer user before running benchmarks.
+codex sandbox -c 'sandbox_mode="workspace-write"' -- /bin/true ||
+    fail "Codex sandbox startup failed as $USER. Check /usr/bin/bwrap and the bwrap-userns-restrict AppArmor profile."
 uv --version
 .venv/bin/python -c 'import sys; assert sys.version_info[:2] == (3, 12); print(sys.version)'
 .venv/bin/harbor --help >/dev/null

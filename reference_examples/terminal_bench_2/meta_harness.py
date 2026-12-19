@@ -446,6 +446,7 @@ def propose_codex(task_prompt, iteration, timeout=2400):
     """Use Codex to generate candidates and write pending_eval.json."""
     result = claude_wrapper.run(
         prompt=task_prompt,
+        model="gpt-6.3-astra",
         skills=[str(EVOLVE_DIR / ".claude/skills/meta-harness-terminal-bench-2")],
         cwd=str(EVOLVE_DIR),
         log_dir=str(LOGS_DIR / "codex_sessions"),
