@@ -224,3 +224,5 @@ reference_examples/text_classification_paired_traces/agents
 reference_examples/text_classification_paired_traces/night_run.sh
 jobs/
 experimental/harbor_meta_harness/datasets/
+reference_examples/terminal_bench_2/agents
+reference_examples/terminal_bench_2/logs
