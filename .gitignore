@@ -226,3 +226,5 @@ jobs/
 experimental/harbor_meta_harness/datasets/
 reference_examples/terminal_bench_2/agents
 reference_examples/terminal_bench_2/logs
+reference_examples/terminal_bench_2_paired_traces/logs
+reference_examples/terminal_bench_2_paired_traces/agents
