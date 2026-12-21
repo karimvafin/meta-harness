@@ -189,6 +189,10 @@ class SolverRunTests(unittest.TestCase):
         ):
             job_dir = Path(tmp)
             config = job_dir / "config.json"
+            # Harbor omits n_attempts when it uses the default of one trial.
+            config.write_text(json.dumps({"agents": [agent]}))
+            self.assertTrue(meta_harness.baseline_config_matches(job_dir, 1))
+            self.assertFalse(meta_harness.baseline_config_matches(job_dir, 2))
             config.write_text(json.dumps({"agents": [agent], "n_attempts": 2}))
             self.assertTrue(meta_harness.baseline_config_matches(job_dir, 2))
             self.assertFalse(meta_harness.baseline_config_matches(job_dir, 1))

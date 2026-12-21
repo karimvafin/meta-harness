@@ -447,6 +447,7 @@ def propose_codex(task_prompt, iteration, timeout=2400):
     result = claude_wrapper.run(
         prompt=task_prompt,
         model="gpt-6.3-astra",
+        effort="high",
         skills=[str(EVOLVE_DIR / ".claude/skills/meta-harness-terminal-bench-2")],
         cwd=str(EVOLVE_DIR),
         log_dir=str(LOGS_DIR / "codex_sessions"),
@@ -621,7 +622,7 @@ def baseline_config_matches(job_dir, n_trials):
     return (
         model_name == SOLVER.harbor_model
         and agent.get("kwargs", {}).get("api_base") == SOLVER.api_base
-        and config.get("n_attempts") == n_trials
+        and config.get("n_attempts", 1) == n_trials
     )
 
 
