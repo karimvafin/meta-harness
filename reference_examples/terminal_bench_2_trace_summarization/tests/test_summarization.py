@@ -90,6 +90,20 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(rows[2]["reward"], 0)
         self.assertEqual(self.codex.call_count, 1)
 
+    def test_content_flag_skips_only_one_trial_and_survives_resume(self):
+        trial(self.job, "a__1", 1)
+        trial(self.job, "b__1", 0)
+        refusal = response(1)
+        refusal.stderr = "This content was flagged for possible cybersecurity risk."
+        self.args.summarizer_concurrency = 1
+        self.codex.side_effect = [refusal, response()]
+        rows = self.summarize()
+        self.assertEqual([r["status"] for r in rows], ["unavailable", "ready"])
+        self.assertNotIn("summary", rows[0])
+        self.assertEqual(self.summarize(), rows)
+        self.assertEqual(self.codex.call_count, 2)
+        self.assertEqual(m.parse_job_results(self.job), {"a": [1], "b": [0]})
+
     def test_failure_resume_and_interruption(self):
         path = trial(self.job, "task__1", 1)
         self.codex.side_effect = [response(124), response(124), response()]
@@ -131,6 +145,30 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(all(row["status"] == "ready" for row in self.summarize()))
         self.assertEqual(peak, 2)
         self.assertEqual(calls, 5)
+
+    def test_progress_while_first_trial_is_waiting(self):
+        from threading import Event
+
+        release = Event()
+        messages = []
+        for name in ("slow__1", "zippy__1"):
+            trial(self.job, name, 1)
+
+        def worker(**kwargs):
+            if "slow__1" in Path(kwargs["cwd"]).parts:
+                self.assertTrue(release.wait(timeout=5))
+            return response()
+
+        def capture(message, **kwargs):
+            messages.append(message)
+            if "1/2 finished" in message and "active: slow__1" in message:
+                release.set()
+
+        self.codex.side_effect = worker
+        with patch.object(ts, "HEARTBEAT_SECONDS", 0.01), patch("builtins.print", capture):
+            rows = self.summarize()
+        self.assertTrue(any("[1/2] zippy__1 ready" in line for line in messages))
+        self.assertEqual([row["trial"] for row in rows], ["slow__1", "zippy__1"])
 
     def test_two_task_evolution(self):
         args = self.args

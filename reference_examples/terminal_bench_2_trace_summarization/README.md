@@ -29,7 +29,10 @@ uv run python meta_harness.py --run-name summaries-small --iterations 1 \
 - Each trial stores `agent/trajectory_summary.md` and `agent/trajectory_summary.meta.json`.
   The latter records cache inputs, session location, token usage and elapsed seconds.
   Each attempt has separate logs under `logs/<run>/summarizers/<job>/<trial>/`.
-- A failed or incomplete response gets one retry. Persistent failures stop evolution
+- A Codex cybersecurity content flag marks that trial's summary unavailable.
+  The harness caches this outcome, skips retries, and keeps the trial in scoring
+  and pair selection. The proposer skips the flagged trace.
+- Other failed or incomplete responses get one retry. Persistent failures stop evolution
   after scores are saved. Resume with the same run name and validation settings,
   without `--fresh`. Cached summaries are reused while the trace, outcome, prompt,
   model, effort and report contents match. Changing summarizer settings that affect

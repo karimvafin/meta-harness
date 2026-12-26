@@ -3,7 +3,7 @@
 import hashlib
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -13,6 +13,8 @@ import claude_wrapper
 TEMPLATE = Path(__file__).parent / "prompt-templates/trace-summary.txt"
 SUMMARY = "trajectory_summary.md"
 INDEX = "trace_summaries.jsonl"
+HEARTBEAT_SECONDS = 30
+FLAG_MESSAGE = "this content was flagged for possible cybersecurity risk"
 
 
 def add_arguments(parser):
@@ -55,8 +57,11 @@ def summarize_trial(trial, outcome, template, args, logs, interrupted):
                model=args.summarizer_model, effort=args.summarizer_effort)
     del raw, data
     ready = dict(row, status="ready", summary=f"{trial.name}/agent/{SUMMARY}")
+    blocked = dict(row, status="unavailable", error="Codex content flag; skip this trace")
     try:
         cached = json.loads(metadata.read_text())
+        if isinstance(cached, dict) and cached.get("inputs") == key and cached.get("blocked"):
+            return blocked
         if (isinstance(cached, dict) and cached.get("inputs") == key
                 and cached.get("summary_sha256") == digest(summary.read_bytes())):
             return ready
@@ -67,6 +72,11 @@ def summarize_trial(trial, outcome, template, args, logs, interrupted):
     for attempt in range(2):
         if interrupted():
             return dict(row, status="interrupted")
+        if attempt:
+            print(f"  {trial.name} retrying after {error}", flush=True)
+        print(f"  {trial.name} starting Codex attempt {attempt + 1}/2 "
+              f"({args.summarizer_model}, {args.summarizer_effort}, "
+              f"timeout {args.summarizer_timeout}s)", flush=True)
         try:
             result = claude_wrapper.run(
                 prompt=prompt, cwd=str(agent), sandbox="read-only",
@@ -75,6 +85,11 @@ def summarize_trial(trial, outcome, template, args, logs, interrupted):
                 name=uuid4().hex, timeout_seconds=args.summarizer_timeout, progress=False,
             )
             report = result.text.strip()
+            if result.exit_code and FLAG_MESSAGE in result.stderr.lower():
+                atomic_write(metadata, json.dumps(dict(
+                    inputs=key, blocked=True, session=result.log_dir,
+                ), indent=2))
+                return blocked
             if result.exit_code or not report:
                 error = f"exit={result.exit_code}: {result.stderr[:300] or 'no usable report'}"
                 continue
@@ -109,7 +124,27 @@ def summarize_jobs(jobs, args, logs, trial_outcome, interrupted):
             def run(trial):
                 return summarize_trial(trial, trial_outcome(trial), template, args, logs, interrupted)
 
-            rows = list(pool.map(run, trials))
+            futures = {pool.submit(run, trial): trial.name for trial in trials}
+            pending = set(futures)
+            completed = 0
+            while pending:
+                done, pending = wait(pending, timeout=HEARTBEAT_SECONDS,
+                                     return_when=FIRST_COMPLETED)
+                elapsed = time.monotonic() - start
+                if not done:
+                    active = sorted(futures[f] for f in pending if f.running())
+                    print(f"  {job.name} {len(trials) - len(pending)}/{len(trials)} "
+                          f"finished in {elapsed:.0f}s, active: {', '.join(active)}",
+                          flush=True)
+                for future in done:
+                    completed += 1
+                    row = future.result()
+                    detail = f" ({row['error']})" if "error" in row else ""
+                    print(f"  [{completed}/{len(trials)}] "
+                          f"{row['trial']} {row['status']}{detail} ({elapsed:.0f}s elapsed)",
+                          flush=True)
+            # Preserve deterministic trial order regardless of completion order.
+            rows = [future.result() for future in futures]
             atomic_write(job / INDEX, "".join(json.dumps(row) + "\n" for row in rows))
             for row in rows:
                 if row["status"] == "failed":
