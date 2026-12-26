@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+
+jobs/
+logs/claude_sessions/
+logs/**/codex_sessions/
+logs/pending_eval.json
+logs/frontier_val.json
+
+!uv.lock
+
+logs/
